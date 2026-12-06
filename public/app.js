@@ -1,4 +1,5 @@
 import { PRESETS, DEFAULT_GAMES, RANK_POINTS, resolveGame, parseShare, dayResult as computeDay } from './games.js';
+import { isXmasSeason, xmasEnabled, xmasOn, applyXmas, xmasBurst, decorateShare } from './xmas.js';
 
 // ================= Utils =================
 const $ = s => document.querySelector(s);
@@ -353,7 +354,7 @@ function renderDuel() {
   // confettis : une fois par jour et par appareil, quand tous les habitués ont posté
   if (r.compared && !waiting.length && r.dayWinner && r.dayWinner !== 'tie' && r.ids.length >= 2) {
     const key = `dd_confetti_${selDate}`;
-    if (!store.get(key) && !$('#tab-today').classList.contains('hidden')) { store.set(key, '1'); confetti(colorHex(r.dayWinner)); toast(`🏆 ${label(r.dayWinner)} remporte la journée !`); }
+    if (!store.get(key) && !$('#tab-today').classList.contains('hidden')) { store.set(key, '1'); confetti(colorHex(r.dayWinner)); toast(`${xmasOn() ? '🎄' : '🏆'} ${label(r.dayWinner)} remporte la journée !`); }
   }
 }
 
@@ -361,6 +362,7 @@ function renderDuel() {
 function confetti(main) {
   const c = $('#confetti'), ctx = c.getContext('2d'); if (!ctx) return;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (xmasOn()) return xmasBurst(c, main);
   c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
   const cols = [main, '#e5b53b', '#6aaa64', '#e9ecf2', ...PALETTE];
   const parts = Array.from({ length: 160 }, () => ({ x: Math.random() * c.width, y: -Math.random() * c.height * 0.4, vx: (Math.random() - 0.5) * 6, vy: 2 + Math.random() * 5,
@@ -383,8 +385,9 @@ $('#shareImg').addEventListener('click', async () => {
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
   const font = (w, s, mono) => `${w} ${s}px ${mono ? '"JetBrains Mono", ui-monospace, monospace' : '"Space Grotesk", system-ui, sans-serif'}`;
   x.fillStyle = '#0f1115'; x.fillRect(0, 0, W, H);
+  const noel = xmasOn(); if (noel) decorateShare(x, W, H);
   x.fillStyle = '#e9ecf2'; x.font = font(700, 56); x.fillText('Duel des ', 60, 100); const w1 = x.measureText('Duel des ').width;
-  x.fillStyle = '#6aaa64'; x.fillText('dles', 60 + w1, 100);
+  x.fillStyle = noel ? '#e5483f' : '#6aaa64'; x.fillText(noel ? 'dles 🎄' : 'dles', 60 + w1, 100);
   x.fillStyle = '#8b93a5'; x.font = font(500, 32); x.fillText(fmtLong(selDate), 60, 156);
   let y = 220;
   order.forEach((p, i) => {
@@ -786,6 +789,14 @@ function renderAll() {
   $('#meName').textContent = label(meId);
   renderHead(); renderDuel(); renderHistory(); renderPlayers(); renderGamesTab();
   if (!$('#tab-stats').classList.contains('hidden')) renderStats();
+}
+
+// ================= Mode Noël =================
+applyXmas(xmasEnabled());
+if (isXmasSeason()) {
+  $('#xmasCard').classList.remove('hidden');
+  const tg = $('#xmasToggle'); tg.checked = xmasOn();
+  tg.addEventListener('change', () => { store.set('dd_xmas', tg.checked ? null : 'off'); applyXmas(tg.checked); });
 }
 
 boot();

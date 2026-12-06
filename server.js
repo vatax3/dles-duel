@@ -246,7 +246,7 @@ async function readJson(req, limit) { const t = await readBody(req, limit); try 
 const VERSION = crypto.createHash('sha1').update(fs.readdirSync(PUBLIC).sort().map(f => fs.readFileSync(path.join(PUBLIC, f))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0))).digest('hex').slice(0, 10);
 const REWRITE = {
   '/index.html': s => s.replace(/(href|src)="\/(style\.css|app\.js)"/g, `$1="/$2?v=${VERSION}"`),
-  '/app.js': s => s.replace(/from '\.\/games\.js'/, `from './games.js?v=${VERSION}'`),
+  '/app.js': s => s.replace(/from '\.\/(games|xmas)\.js'/g, `from './$1.js?v=${VERSION}'`),
   '/sw.js': s => s.replace(/__VERSION__/g, VERSION),
 };
 const memo = new Map();
