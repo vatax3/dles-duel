@@ -2,6 +2,8 @@
 // Module partagé : utilisé par le navigateur (app.js) ET par le serveur (server.js).
 
 const num = s => +String(s).replace(/[^\d]/g, '');
+// retire le numéro du jour (#12) et les dates (12/12/2026), pour qu'ils ne se collent pas au score
+const noDay = s => s.replace(/#\s*\d+/g, ' ').replace(/\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g, ' ');
 const seg = (text, re, len = 500) => { const i = text.search(re); return i < 0 ? null : text.slice(i, i + len); };
 const frac = (text, re, den) => {
   const s = seg(text, re); if (!s) return undefined;
@@ -24,10 +26,10 @@ export const PRESETS = {
     parse: t => { const s = seg(t, /poople/i); if (!s) return; const m = s.match(/(\d{1,2})\s*(?:steps?|moves?|étapes?|coups?|changes?)\b/i) || s.match(/\bin\s+(\d{1,2})\b/i) || s.match(/\b(\d{1,2})\s*\/\s*\d{1,2}\b/); return m ? +m[1] : undefined; } },
   krillion: { name: 'Krillion', ic: '🦐', url: 'https://krillion.io/', sub: 'points /700', lower: false, min: 0, max: 700, canFail: false,
     parse: t => { const i = t.search(/krillion/i); if (i < 0) return;
-      const read = s => { let m, v;
-        if ((m = s.match(/(\d[\d\s., ]{0,6})\s*(?:pts|points?)\b/i))) v = num(m[1]);
-        else if ((m = s.match(/(\d[\d\s., ]{0,6})\s*\/\s*700/))) v = num(m[1]);
-        else if ((m = s.match(/(\d[\d\s., ]{0,7})\s*m\b/))) v = Math.round(num(m[1]) / 10);
+      const read = s => { let m, v; s = noDay(s);
+        if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,6})\s*(?:pts|points?)\b/i))) v = num(m[1]);
+        else if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,6})\s*\/\s*700/))) v = num(m[1]);
+        else if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,7})\s*m\b/))) v = Math.round(num(m[1]) / 10);
         return (v != null && v <= 700) ? v : undefined; };
       const after = read(t.slice(i, i + 500)); if (after !== undefined) return after;
       const before = t.slice(Math.max(0, i - 120), i); const nl = before.lastIndexOf('\n\n'); return read(nl >= 0 ? before.slice(nl) : before); } },
@@ -35,15 +37,15 @@ export const PRESETS = {
     parse: t => { const s = seg(t, /perceptle/i, 600); if (!s) return; let m;
       if ((m = s.match(/(?:^|[^\d])(\d{1,3})\s*\/\s*100(?!\d)/))) return +m[1];
       if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d{1,3})(?!\d)/i))) return +m[1];
-      const rest = s.slice(9).replace(/#\s*\d+/g, ' ').replace(/\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g, ' ');
+      const rest = noDay(s.slice(9));
       m = rest.match(/(?:^|[^\d])(\d{1,3})(?!\d)/); if (m && +m[1] <= 100) return +m[1];
       m = t.match(/(?:^|[^\d#])(\d{1,3})(?!\d)[^\d\n]{0,30}perceptle/i); return m && +m[1] <= 100 ? +m[1] : undefined; } },
   // Noillirk = Krillion à l'envers (réponse la plus commune). Version officielle : playdaily.org/noillirk (7 questions, altitude). Barème supposé identique à Krillion.
   noillirk: { name: 'Noillirk', ic: '🎈', url: 'https://playdaily.org/noillirk', sub: 'points /700', lower: false, min: 0, max: 700, canFail: false,
-    parse: t => { const s = seg(t, /noillirk/i, 500); if (!s) return; let m, v;
-      if ((m = s.match(/(\d[\d\s.,\u202f]{0,6})\s*(?:pts|points?)\b/i))) v = num(m[1]);
+    parse: t => { let s = seg(t, /noillirk/i, 500); if (!s) return; s = noDay(s); let m, v;
+      if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,6})\s*(?:pts|points?)\b/i))) v = num(m[1]);
       else if ((m = s.match(/(?:^|[^\d])(\d{1,4})\s*\/\s*\d{3,4}(?!\d)/))) v = +m[1];
-      else if ((m = s.match(/(\d[\d\s.,\u202f]{0,7})\s*(?:m|mètres?|meters?)\b/i))) v = Math.round(num(m[1]) / 10);
+      else if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,7})\s*(?:m|mètres?|meters?)\b/i))) v = Math.round(num(m[1]) / 10);
       else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d{1,4})(?!\d)/i))) v = +m[1];
       return (v != null && v <= 700) ? v : undefined; } },
   // Magnitudle : on compte le mode principal « Size It Up » (5 comparaisons, 500 points max)
@@ -54,9 +56,9 @@ export const PRESETS = {
       else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d{1,3})(?!\d)/i))) v = +m[1];
       return (v != null && v <= 500) ? v : undefined; } },
   eraly: { name: 'Eraly', ic: '🕰️', url: 'https://eraly.io/', sub: 'points /700', lower: false, min: 0, max: 700, canFail: false,
-    parse: t => { const s = seg(t, /eraly/i, 600); if (!s) return; let m, v;
-      if ((m = s.match(/(\d[\d\s., ]{0,4})\s*\/\s*700(?!\d)/))) v = num(m[1]);
-      else if ((m = s.match(/(\d[\d\s., ]{0,4})\s*(?:pts|points?)\b/i))) v = num(m[1]);
+    parse: t => { let s = seg(t, /eraly/i, 600); if (!s) return; s = noDay(s); let m, v;
+      if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,4})\s*\/\s*700(?!\d)/))) v = num(m[1]);
+      else if ((m = s.match(/(\d[\d., \u00a0\u202f]{0,4})\s*(?:pts|points?)\b/i))) v = num(m[1]);
       else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d{1,3})(?!\d)/i))) v = +m[1];
       return (v != null && v <= 700) ? v : undefined; } },
   // Draw the Plot : 5 graphiques, jusqu'à 1 000 pts chacun (total /5000). Format de partage non vérifié : lecture tolérante.
@@ -64,7 +66,7 @@ export const PRESETS = {
     parse: t => { let s = seg(t, /draw\s*the\s*plot|drawtheplot/i, 600); if (!s) return;
       // on s'arrête au jeu suivant collé à la suite, pour ne pas lui voler son score
       const lines = s.split('\n'); const end = lines.findIndex((l, i) => i > 0 && OTHER_GAME.test(l)); if (end > 0) s = lines.slice(0, end).join('\n');
-      s = s.replace(/drawtheplot\.\w+\S*/gi, ' ').replace(/#\s*\d+/g, ' ').replace(/\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g, ' ');
+      s = noDay(s.replace(/drawtheplot\.\w+\S*/gi, ' '));
       let m, v;
       if ((m = s.match(/(\d[\d\s., ]{0,6}?)\s*\/\s*5[\s., ]?000(?!\d)/))) v = num(m[1]);
       else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d[\d., ]{0,5}(?:\s\d{3})?)(?!\d)/i))) v = num(m[1]);
