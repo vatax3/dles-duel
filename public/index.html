@@ -49,12 +49,13 @@
   <div id="banner" class="banner hidden"></div>
 
   <div class="tabs">
-    <button data-tab="today" class="on"><span class="ti">📅</span>Le jour</button>
-    <button data-tab="season"><span class="ti">🏅</span>Saison</button>
+    <button data-tab="today" class="on"><span class="ti">📅</span>Jour<i class="tdot hidden" id="dotToday"></i></button>
+    <button data-tab="ranking"><span class="ti">🏆</span>Classement</button>
+    <button data-tab="shop"><span class="ti">🛒</span>Boutique<i class="tdot n hidden" id="dotShop"></i></button>
     <button data-tab="profile"><span class="ti">👤</span>Profil</button>
-    <button data-tab="stats"><span class="ti">📊</span>Stats</button>
     <button data-tab="settings"><span class="ti">⚙️</span>Réglages</button>
   </div>
+  <div class="subnav hidden" id="subnav" role="tablist"></div>
 
   <!-- JOUR -->
   <section id="tab-today">
@@ -69,6 +70,8 @@
         </div>
       </div>
       <div class="row" style="margin-top:12px;gap:6px" id="forChips"></div>
+      <div class="donebar hidden" id="doneBar"><span>✓ <b id="doneWho"></b> : tous les jeux du jour sont saisis</span><button class="sm" id="reopenEntry">Modifier</button></div>
+      <div id="entryBox">
       <div class="pastebox">
         <textarea id="paste" placeholder="Colle tes textes de partage (tous d'un coup) : les scores se remplissent et s'enregistrent tout seuls"></textarea>
         <button class="primary" id="pasteBtn" title="Coller le presse-papiers">📋 Coller</button>
@@ -76,6 +79,7 @@
       <div class="savebar"><span class="status" id="status"></span></div>
       <div class="entry-grid" id="entry"></div>
       <div class="hint">Les jeux pas encore joués sont en haut. Tout s'enregistre automatiquement. Vide = pas joué, « Raté » = pas trouvé. Points par jeu selon la place : 10, 7, 5, 3, 2, 1.</div>
+      </div>
     </div>
     <div class="card">
       <div class="row between" style="margin-bottom:12px">
@@ -84,16 +88,13 @@
       </div>
       <div id="duel"></div>
     </div>
+    <div class="card" id="myCard"></div>
   </section>
 
-  <!-- SAISON -->
-  <section id="tab-season" class="hidden"><div id="season"></div></section>
-
-  <!-- PROFIL -->
-  <section id="tab-profile" class="hidden"><div id="profile"></div></section>
-
-  <!-- STATS -->
-  <section id="tab-stats" class="hidden">
+  <!-- CLASSEMENT -->
+  <section id="tab-ranking" class="hidden">
+    <div data-sub="season"><div id="season"></div></div>
+    <div data-sub="stats" class="hidden">
     <div class="row between" style="margin-bottom:12px">
       <div class="seg" id="period">
         <button data-p="7">7 jours</button>
@@ -111,8 +112,13 @@
       </div>
       <div class="scroll" id="statsGame"></div>
     </div>
+    </div>
+    <div data-sub="palmares" class="hidden">
     <div class="card"><h2>Palmarès</h2><div id="palmares"></div></div>
+    <div class="card"><h2>Journées gagnées au total</h2><div id="allWins"></div></div>
     <div class="card"><h2>Badges</h2><div id="badges"></div></div>
+    </div>
+    <div data-sub="history" class="hidden">
     <div class="card">
       <div class="row between" style="margin-bottom:10px">
         <h2 style="margin:0">Tous les jours</h2>
@@ -120,14 +126,18 @@
       </div>
       <div class="scroll" id="history"></div>
     </div>
+    </div>
   </section>
+
+  <!-- BOUTIQUE -->
+  <section id="tab-shop" class="hidden"><div id="shop"></div></section>
+
+  <!-- PROFIL -->
+  <section id="tab-profile" class="hidden"><div id="profile"></div></section>
 
   <!-- RÉGLAGES -->
   <section id="tab-settings" class="hidden">
-    <div class="card hidden" id="xmasCard">
-      <h2>Apparence</h2>
-      <label class="switch"><input type="checkbox" id="xmasToggle"> 🎄 Mode Noël <span class="hint" style="margin:0">(neige, guirlande, déco)</span></label>
-    </div>
+    <div data-sub="players">
     <div class="card">
       <div class="row between">
         <div style="font-size:14px">Tu es <b id="meName"></b> · <span class="live" id="live" title="Temps réel"></span> <span id="liveTxt" class="hint" style="margin:0"></span></div>
@@ -147,6 +157,8 @@
       <div class="status" id="pStatus" style="margin-top:6px"></div>
       <div class="hint">Clique sur l'emoji (ou ＋) pour en choisir un, et sur une pastille pour changer de couleur. Archiver un joueur le retire des listes sans effacer ses scores. On ne peut supprimer qu'un joueur sans score.</div>
     </div>
+    </div>
+    <div data-sub="games" class="hidden">
     <div class="card">
       <h2>Vos jeux</h2>
       <div class="glist" id="glist"></div>
@@ -180,6 +192,12 @@
         <button class="primary" id="cAdd">Ajouter</button>
       </div>
     </div>
+    </div>
+    <div data-sub="app" class="hidden">
+    <div class="card hidden" id="xmasCard">
+      <h2>Apparence</h2>
+      <label class="switch"><input type="checkbox" id="xmasToggle"> 🎄 Mode Noël <span class="hint" style="margin:0">(neige, guirlande, déco)</span></label>
+    </div>
     <div class="card">
       <h2>Saisie rapide depuis le téléphone</h2>
       <div style="font-size:14px">
@@ -203,6 +221,7 @@
       </div>
       <div class="status" id="ioStatus" style="margin-top:8px"></div>
       <div class="hint">L'import accepte la sauvegarde de la démo Claude ou d'ici. Les joueurs inconnus sont créés ; les scores importés remplacent ceux du même jour et du même joueur.</div>
+    </div>
     </div>
   </section>
 </div>

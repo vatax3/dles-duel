@@ -303,7 +303,7 @@ function settleEconomy() {
   if (news.length && NOTIFY_URL) {
     const medals = ['🥇', '🥈', '🥉'];
     const lines = news.map(({ kind, key, s, rw, item }) => `${medals[s.place - 1]} ${nameOf(s.p)} (${kind === 'week' ? `semaine du ${key.split('-').reverse().slice(0, 2).join('/')}` : monthName(key)}, ${s.pts} pts) : +${rw.coins} 🪙${rw.chest ? ` + ${CHESTS[rw.chest].name.toLowerCase()}` : ''}${item ? ` + titre « ${itemById(item).name} »` : ''}`);
-    postNotify(`🎁 Récompenses de saison\n${lines.join('\n')}${PUBLIC_URL ? `\n${PUBLIC_URL}` : ''}`, 'Récompenses de saison').catch(e => console.error('notification :', e.message));
+    postNotify(`🎁 Récompenses de saison\n${lines.join('\n')}${PUBLIC_URL ? `\n${PUBLIC_URL}/#boutique` : ''}`, 'Récompenses de saison').catch(e => console.error('notification :', e.message));
   }
 }
 setInterval(() => { try { settleEconomy(); } catch (e) { console.error('économie :', e.message); } }, 10 * 60 * 1000);

@@ -154,7 +154,7 @@ async function enterApp() {
   $('#lockBtn').classList.toggle('hidden', !accessCode);
   $('#apiUrl').textContent = location.origin + '/api/text';
   api(`/api/token/${meId}`).then(d => { $('#apiToken').textContent = 'Bearer ' + d.token; }).catch(() => { });
-  buildForPicker(); buildForm(); $('#date').value = selDate; renderAll();
+  buildForPicker(); buildForm(); $('#date').value = selDate; route(); renderAll();
   connectEvents();
   await handleShareTarget();
 }
@@ -187,10 +187,12 @@ function buildForPicker() {
       dot(p.id), label(p.id), p.id === meId ? ' (toi)' : '', has ? ' ✓' : ''));
   }
 }
+let entryOpen = false;
+$('#reopenEntry').addEventListener('click', () => { entryOpen = true; buildForm(); $('#paste').focus(); });
 async function switchFor(id) {
   if (id === forId) return;
   await flushSave();
-  forId = id; buildForPicker(); buildForm(); $('#paste').value = ''; setStatus('');
+  forId = id; entryOpen = false; buildForPicker(); buildForm(); $('#paste').value = ''; setStatus('');
 }
 function buildForm() {
   const box = $('#entry'); box.innerHTML = ''; inputs = {};
@@ -219,6 +221,10 @@ function buildForm() {
   if (!activeGames().length) box.append(el('div', { class: 'empty' }, 'Aucun jeu actif — va dans Réglages.'));
   if (!todo.length && done.length) box.prepend(el('div', { class: 'donehead', style: 'color:var(--accent)' }, `Tous les jeux du jour sont faits 🎉`));
   setInputs(doc);
+  // tout est saisi : on replie la saisie pour voir le duel tout de suite
+  const collapsed = !todo.length && done.length > 0 && !entryOpen;
+  $('#entryBox').classList.toggle('hidden', collapsed); $('#doneBar').classList.toggle('hidden', !collapsed);
+  $('#doneWho').textContent = forId === meId ? 'Toi' : nameOf(forId);
 }
 function setInputs(vals) {
   for (const g of activeGames()) {
@@ -292,7 +298,7 @@ addEventListener('pagehide', () => { if (pending) flushSave(); });
 
 async function setDate(d) {
   await flushSave();
-  selDate = d; $('#date').value = d; $('#paste').value = ''; setStatus('');
+  selDate = d; entryOpen = false; $('#date').value = d; $('#paste').value = ''; setStatus('');
   buildForPicker(); buildForm(); renderDuel();
 }
 $('#date').addEventListener('change', e => e.target.value && setDate(e.target.value));
@@ -301,15 +307,57 @@ $('#nextDay').addEventListener('click', () => setDate(shiftDate(selDate, 1)));
 $('#todayBtn').addEventListener('click', () => setDate(today()));
 
 // ================= Onglets =================
-function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
-  for (const t of ['today', 'season', 'profile', 'stats', 'settings']) $('#tab-' + t).classList.toggle('hidden', t !== name);
-  if (name === 'stats') renderStats();
-  if (name === 'season') renderSeason();
-  if (name === 'profile') { if (!profId || !playerById(profId)) profId = meId; renderProfile(); }
-  scrollTo(0, 0);
+// Chaque onglet / sous-onglet a son adresse (#classement/stats, #profil/collection/bob…) : le bouton retour suit la navigation.
+const TABS = {
+  today: { slug: 'jour', subs: [] },
+  ranking: { slug: 'classement', subs: [['season', 'Saison', 'saison'], ['stats', 'Stats', 'stats'], ['palmares', 'Palmarès', 'palmares'], ['history', 'Historique', 'historique']] },
+  shop: { slug: 'boutique', subs: [] },
+  profile: { slug: 'profil', subs: [['overview', 'Aperçu', 'apercu'], ['avatar', 'Avatar', 'avatar'], ['collection', 'Collection', 'collection']] },
+  settings: { slug: 'reglages', subs: [['players', 'Joueurs', 'joueurs'], ['games', 'Jeux', 'jeux'], ['app', 'Appli', 'appli']] },
+};
+let curTab = 'today', curSub = null;
+function go(tab, sub, arg) {
+  const T = TABS[tab]; if (!T) return;
+  if (T.subs.length && !T.subs.some(x => x[0] === sub)) sub = store.get('dd_sub_' + tab) || T.subs[0][0];
+  const ss = T.subs.find(x => x[0] === sub);
+  const h = '#' + T.slug + (ss ? '/' + ss[2] : '') + (arg ? '/' + encodeURIComponent(arg) : '');
+  if (location.hash === h) route(); else location.hash = h;
 }
-document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+const showTab = (name, sub) => go(name, sub);
+function route() {
+  const [slug, sslug, arg] = location.hash.replace(/^#/, '').split('/');
+  let tab = Object.keys(TABS).find(k => TABS[k].slug === slug) || 'today';
+  const subs = TABS[tab].subs;
+  let sub = subs.find(x => x[2] === sslug)?.[0];
+  if (subs.length && !sub) sub = subs.some(x => x[0] === store.get('dd_sub_' + tab)) ? store.get('dd_sub_' + tab) : subs[0][0];
+  if (tab === 'profile') { profId = arg && playerById(decodeURIComponent(arg)) ? decodeURIComponent(arg) : meId; if (sub === 'avatar' && profId !== meId) sub = 'overview'; }
+  if (sub) store.set('dd_sub_' + tab, sub);
+  const changed = tab !== curTab || sub !== curSub;
+  curTab = tab; curSub = sub;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
+  for (const t of Object.keys(TABS)) $('#tab-' + t).classList.toggle('hidden', t !== tab);
+  $('#tab-' + tab).querySelectorAll(':scope > [data-sub]').forEach(d => d.classList.toggle('hidden', d.dataset.sub !== sub));
+  const nav = $('#subnav'); nav.innerHTML = ''; nav.classList.toggle('hidden', !subs.length);
+  for (const [id, lbl] of subs) {
+    if (tab === 'profile' && id === 'avatar' && profId !== meId) continue;
+    nav.append(el('button', { class: id === sub ? 'on' : '', role: 'tab', 'aria-selected': id === sub ? 'true' : 'false',
+      onclick: () => go(tab, id, tab === 'profile' && profId !== meId ? profId : undefined) }, lbl));
+  }
+  renderCurrent();
+  if (changed) scrollTo(0, 0);
+}
+function renderCurrent() {
+  if (curTab === 'ranking') {
+    if (curSub === 'season') renderSeason();
+    else if (curSub === 'stats') renderStats();
+    else if (curSub === 'palmares') { renderPalmares(); renderAllWins(); renderBadges(); }
+  }
+  if (modalOpen) return;
+  if (curTab === 'shop') renderShop();
+  if (curTab === 'profile') renderProfile();
+}
+addEventListener('hashchange', () => { if (meId && !$('#appView').classList.contains('hidden')) route(); });
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 document.querySelectorAll('#period button').forEach(b => b.addEventListener('click', () => {
   period = b.dataset.p; document.querySelectorAll('#period button').forEach(x => x.classList.toggle('on', x === b)); renderStats();
 }));
@@ -319,16 +367,20 @@ $('#gameSel').addEventListener('change', e => { statGame = e.target.value; rende
 const fmtV = v => v == null || v === '' ? '–' : String(v);
 function renderHead() {
   const box = $('#headScore'); box.innerHTML = '';
+  if (!meId) return;
+  const nChests = (eco.chests[meId] || []).length;
+  box.append(el('button', { class: 'pill coinpill', title: 'Boutique et coffres', onclick: () => go('shop') },
+    `🪙 ${fmtN(eco.coins[meId] || 0)}`, nChests ? el('span', { class: 'chestdot' }, `🎁${nChests}`) : null));
+  box.append(el('button', { class: 'meav', title: `Ton profil (${nameOf(meId)})`, 'aria-label': 'Ton profil', onclick: () => go('profile', 'overview') }, av(meId, 34)));
+}
+// Journées gagnées depuis le début (avant : dans le header)
+function renderAllWins() {
+  const box = $('#allWins'); box.innerHTML = '';
   const c = {};
   for (const d of allDates()) { const w = dayResult(d).dayWinner; if (w && w !== 'tie') c[w] = (c[w] || 0) + 1; }
   const top = Object.entries(c).sort((a, b) => b[1] - a[1]);
-  top.slice(0, 3).forEach(([p, n]) => box.append(el('span', { class: 'pill hp', title: 'Journées gagnées' }, av(p, 20), `${nameOf(p)} 🏆${n}`)));
-  if (top.length > 3) box.append(el('span', { class: 'pill' }, `+${top.length - 3}`));
-  if (meId) {
-    const nChests = (eco.chests[meId] || []).length;
-    box.append(el('button', { class: 'pill coinpill', title: 'Ton profil : pièces, coffres, boutique', onclick: () => showTab('profile') },
-      `🪙 ${fmtN(eco.coins[meId] || 0)}`, nChests ? el('span', { class: 'chestdot' }, `🎁${nChests}`) : null));
-  }
+  if (!top.length) { box.append(el('div', { class: 'empty' }, 'Pas encore de journée gagnée.')); return; }
+  box.append(el('div', { class: 'chips' }, ...top.map(([p, n], i) => el('span', { class: 'pill hp big' + (i === 0 ? ' w' : '') }, av(p, 24), `${nameOf(p)} 🏆 ${n}`))));
 }
 function dayOrder(r) { return [...r.ids].sort((a, b) => r.points[b] - r.points[a] || r.wins[b] - r.wins[a]); }
 function placeOf(r, order) { const pl = {}; order.forEach((p, i) => { pl[p] = i > 0 && r.points[p] === r.points[order[i - 1]] ? pl[order[i - 1]] : i + 1; }); return pl; }
@@ -463,7 +515,7 @@ function renderHistory() {
   t.append(el('tr', {}, el('th', {}, 'Jour'), el('th', {}, 'Joueurs'), ...games.map(g => el('th', { title: g.name }, g.ic)), el('th', {}, 'Vainqueur')));
   for (const d of dates) {
     const r = dayResult(d);
-    t.append(el('tr', { class: 'clickrow', title: 'Ouvrir ce jour', onclick: () => { showTab('today'); setDate(d); } },
+    t.append(el('tr', { class: 'clickrow', title: 'Ouvrir ce jour', onclick: () => { go('today'); setDate(d); } },
       el('td', {}, fmtDate(d)),
       el('td', { style: 'white-space:nowrap' }, r.ids.map(p => el('span', { class: 'dot', style: `background:${color(p)};margin:0 1px`, title: nameOf(p) }))),
       ...games.map(g => { const w = r.perGame[g.id]; return el('td', { style: 'font-size:12px;white-space:nowrap' }, Array.isArray(w) ? w.map(p => el('span', { class: 'dot', style: `background:${color(p)};margin:0 1px`, title: nameOf(p) })) : w === 'tie' ? '=' : ''); }),
@@ -483,7 +535,6 @@ function renderStats() {
   top.innerHTML = ''; cbox.innerHTML = ''; $('#h2h').innerHTML = '';
   const dates = periodDates();
   const duel = dates.filter(d => dayResult(d).compared > 0);
-  renderPalmares(); renderBadges();
   if (!duel.length) { top.append(el('div', { class: 'empty' }, 'Pas encore de journée en duel sur cette période.')); $('#statsGame').innerHTML = ''; return; }
   const st = {};
   const S = p => st[p] ||= { days: 0, dayWins: 0, firsts: 0, points: 0 };
@@ -906,11 +957,48 @@ async function ecoCall(path, method, body) {
 function renderProfile() {
   const box = $('#profile'); box.innerHTML = '';
   if (!playerById(profId)) profId = meId;
-  const p = profId, mine = p === meId;
+  const p = profId;
+  if (curSub === 'avatar') { box.append(avatarPanel()); return; }
   box.append(el('div', { class: 'row', style: 'gap:6px;margin-bottom:12px' }, ...activePlayers().map(x =>
-    el('button', { class: 'chip' + (x.id === p ? ' on' : ''), onclick: () => { profId = x.id; renderProfile(); } }, av(x.id, 20), nameOf(x.id), x.id === meId ? ' (toi)' : ''))));
-  box.append(profileHero(p), profileStats(p));
-  if (mine) box.append(cardsPanel(), chestsPanel(), avatarPanel(), shopPanel());
+    el('button', { class: 'chip' + (x.id === p ? ' on' : ''), onclick: () => go('profile', curSub, x.id === meId ? undefined : x.id) }, av(x.id, 20), nameOf(x.id), x.id === meId ? ' (toi)' : ''))));
+  if (curSub === 'collection') box.append(collectionPanel(p));
+  else box.append(profileHero(p), profileStats(p));
+}
+// Album : tous les objets par emplacement, possédés en couleur, manquants en silhouette
+function collectionPanel(p) {
+  const all = Object.values(ITEMS).filter(i => !i.free);
+  const have = all.filter(i => owns(p, i.id)).length;
+  const card = el('div', { class: 'card' }, el('div', { class: 'row between', style: 'margin-bottom:6px' },
+    el('h2', { style: 'margin:0' }, `🎨 Collection${p === meId ? '' : ` de ${nameOf(p)}`}`), el('span', { class: 'pill' }, `${have} / ${all.length}`)));
+  card.append(el('div', { class: 'bar', style: 'margin-bottom:6px' }, el('div', { style: `width:${Math.round(100 * have / all.length)}%;background:${colorHex(p)}` })));
+  const uniques = Object.keys(eco.inventory[p] || {}).map(itemById).filter(i => i?.unique);
+  for (const [slot, name] of SLOTS) {
+    const items = [...all.filter(i => i.slot === slot), ...(slot === 'title' ? uniques : [])];
+    const n = items.filter(i => owns(p, i.id)).length;
+    card.append(el('h3', { class: 'sub3' }, `${name} `, el('span', { class: 'muted' }, `${n}/${items.length}`)));
+    card.append(el('div', { class: 'coll' }, ...items.map(it => {
+      const got = owns(p, it.id), t = el('div', { class: 'ci' + (got ? '' : ' miss'), style: `--rc:${RARITIES[it.rarity].color}`, title: got ? `${it.name} (${RARITIES[it.rarity].name.toLowerCase()})` : `??? (${RARITIES[it.rarity].name.toLowerCase()})` });
+      if (slot === 'title') t.append(el('div', { class: 'ttl' }, got ? '🏷️' : '?'));
+      else { const s = el('div'); s.innerHTML = avatarSVG({ [slot]: it.id }, got ? colorHex(p) : '#3a3f4b', 52); t.append(s); }
+      t.append(el('small', {}, got ? it.name : '???'));
+      return t;
+    })));
+  }
+  const hand = Object.entries(eco.inventory[p] || {}).filter(([id]) => CARDS[id]);
+  card.append(el('h3', { class: 'sub3' }, 'Cartes en main'), hand.length
+    ? el('div', { class: 'chips' }, ...hand.map(([id, n]) => el('span', { class: 'badge', title: CARDS[id].desc }, `${CARDS[id].ic} ${CARDS[id].name}`, el('b', {}, `×${n}`))))
+    : el('div', { class: 'hint', style: 'margin:0' }, 'Aucune carte en main.'));
+  return card;
+}
+// Boutique : coffres à ouvrir en haut, puis les offres
+function renderShop() {
+  const box = $('#shop'); box.innerHTML = '';
+  box.append(chestsPanel(), shopPanel());
+}
+// Jour : encart « Ta carte pour demain »
+function renderMyCard() {
+  const box = $('#myCard'); box.innerHTML = '';
+  box.append(...[...cardsPanel().childNodes]);
 }
 function profileHero(p) {
   const wk = eco.awards.filter(x => x.player === p && x.kind === 'week' && x.place === 1).length;
@@ -976,15 +1064,15 @@ function profileStats(p) {
 // ---------- Cartes ----------
 let cardForm = null;
 function cardsPanel() {
-  const card = el('div', { class: 'card' }, el('h2', {}, '🃏 Tes cartes'));
+  const card = el('div', { class: 'card' }, el('h2', {}, '🃏 Ta carte pour demain'));
   const pend = eco.pending?.[meId];
   if (pend && !pend.hidden) card.append(el('div', { class: 'pending' }, el('div', {}, el('b', {}, 'Posée pour demain : '), playText(pend), el('div', { class: 'hint', style: 'margin:2px 0 0' }, 'Révélée à minuit. Tu peux encore la reprendre.')),
     el('button', { class: 'sm', onclick: async () => { if (await ecoCall('/api/eco/card', 'DELETE', {})) { toast('Carte reprise'); renderAll(); } } }, 'Reprendre')));
   const others = Object.keys(eco.pending || {}).filter(x => x !== meId && playerById(x));
   if (others.length) card.append(el('div', { class: 'hint', style: 'margin:0 0 10px' }, `🂠 ${others.map(nameOf).join(', ')} ${others.length > 1 ? 'ont' : 'a'} déjà posé une carte pour demain.`));
   const hand = Object.entries(eco.inventory[meId] || {}).filter(([id]) => CARDS[id]);
-  const grid = el('div', { class: 'cgrid' });
-  if (!hand.length) grid.append(el('div', { class: 'empty' }, 'Aucune carte : ouvre des coffres ou passe à la boutique.'));
+  const grid = el('div', { class: 'cgrid hand' });
+  if (!hand.length) grid.append(el('div', { class: 'empty', style: 'width:100%' }, 'Aucune carte en main. ', el('button', { class: 'sm', onclick: () => go('shop') }, '🛒 Aller à la boutique')));
   for (const [id, n] of hand) {
     const c = CARDS[id];
     const tile = el('div', { class: 'ccard' }, el('div', { class: 'cic' }, c.ic), el('div', { class: 'cn' }, c.name, n > 1 ? el('span', { class: 'qty' }, `×${n}`) : null), el('div', { class: 'cd' }, c.desc));
@@ -995,8 +1083,8 @@ function cardsPanel() {
         el('button', { class: 'sm primary', onclick: async () => {
           const r = await ecoCall('/api/eco/card', 'POST', { card: id, game: gsel?.value, target: tsel?.value });
           if (r) { cardForm = null; toast(`${c.ic} ${c.name} posée pour demain, face cachée`); renderAll(); }
-        } }, 'Poser'), el('button', { class: 'sm ghost', onclick: () => { cardForm = null; renderProfile(); } }, 'Annuler'))));
-    } else tile.append(el('button', { class: 'sm', disabled: !!pend, onclick: () => { cardForm = id; renderProfile(); } }, 'Poser pour demain'));
+        } }, 'Poser'), el('button', { class: 'sm ghost', onclick: () => { cardForm = null; renderMyCard(); } }, 'Annuler'))));
+    } else tile.append(el('button', { class: 'sm', disabled: !!pend, onclick: () => { cardForm = id; renderMyCard(); } }, 'Poser pour demain'));
     grid.append(tile);
   }
   card.append(grid, el('div', { class: 'hint' }, 'Une carte par jour, posée la veille avant minuit, face cachée : elle est révélée à minuit et compte dans le total du jour et la saison. Les stats par jeu ne changent pas.'));
@@ -1090,10 +1178,18 @@ function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classL
 function renderAll() {
   cache.clear(); showBanner('');
   $('#meName').textContent = label(meId);
-  renderHead(); renderDuel(); renderHistory(); renderPlayers(); renderGamesTab();
-  if (!$('#tab-stats').classList.contains('hidden')) renderStats();
-  if (!$('#tab-season').classList.contains('hidden')) renderSeason();
-  if (!$('#tab-profile').classList.contains('hidden') && !modalOpen) renderProfile();
+  renderHead(); renderDuel(); renderMyCard(); renderHistory(); renderPlayers(); renderGamesTab();
+  renderCurrent(); renderDots();
+}
+// Pastilles : jeux du jour pas tous saisis / carte pas posée ; coffres à ouvrir
+function renderDots() {
+  const doc = docOf(today(), meId) || {};
+  const missing = activeGames().some(g => doc[g.id] == null);
+  const idle = Object.keys(eco.inventory[meId] || {}).some(id => CARDS[id]) && !eco.pending?.[meId];
+  const dt = $('#dotToday'); dt.classList.toggle('hidden', !(missing || idle));
+  dt.title = [missing && 'Des jeux du jour à saisir', idle && 'Pas encore de carte posée pour demain'].filter(Boolean).join(' · ');
+  const n = (eco.chests[meId] || []).length, ds = $('#dotShop');
+  ds.textContent = n || ''; ds.classList.toggle('hidden', !n); ds.title = `${n} coffre${n > 1 ? 's' : ''} à ouvrir`;
 }
 
 // ================= Mode Noël =================

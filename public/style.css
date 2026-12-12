@@ -283,6 +283,37 @@
   @media (prefers-reduced-motion: reduce){.loot{animation:none;opacity:1}.bigchest.shake,.chestdot{animation:none}}
   @media (max-width:560px){.sr{grid-template-columns:26px auto 1fr auto;gap:8px;padding:8px}.sr .pts{font-size:18px}.hero{gap:12px}.lootgrid,.shopgrid{grid-template-columns:repeat(2,1fr)}}
 
+  /* ================= Navigation : sous-onglets, pastilles, header ================= */
+  .tabs button{position:relative}
+  .tdot{position:absolute;top:6px;right:calc(50% - 34px);width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 2px var(--panel)}
+  .tdot.n{width:auto;height:auto;min-width:17px;padding:0 4px;font-style:normal;font-size:10px;font-weight:700;line-height:16px;color:#fff;text-align:center;border-radius:99px;top:3px}
+  .subnav{position:sticky;top:0;z-index:12;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;background:var(--bg);padding:2px 0 10px;margin:-6px 0 8px}
+  .subnav::-webkit-scrollbar{display:none}
+  .subnav button{flex:none;border-radius:99px;padding:6px 14px;font-size:14px;color:var(--muted);background:var(--panel)}
+  .subnav button.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:700}
+  .meav{padding:0;border:none;background:none;border-radius:50%;line-height:0}
+  .meav:hover{box-shadow:0 0 0 2px var(--accent)}
+  #headScore{align-items:center}
+  .pill.hp.big{font-size:14px;padding:3px 12px 3px 3px;gap:7px}
+  .pill.hp.big.w{background:#2a2312;color:#f0d68a}
+  .donebar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;background:#17261a;border:1px solid #2c4a31;color:#a9dcb0;border-radius:10px;padding:10px 12px;font-size:14px}
+  .cgrid.hand{display:flex;overflow-x:auto;gap:10px;padding-bottom:4px;scroll-snap-type:x mandatory}
+  .cgrid.hand .ccard{flex:0 0 190px;scroll-snap-align:start}
+  .coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
+  .ci{--rc:var(--line);display:flex;flex-direction:column;align-items:center;gap:3px;background:var(--panel2);border:1px solid var(--line);border-bottom:3px solid var(--rc);border-radius:8px;padding:6px 4px;text-align:center}
+  .ci small{font-size:11px;color:var(--muted);line-height:1.2}
+  .ci.miss{opacity:.45}
+  .ci.miss svg{filter:grayscale(1) brightness(.55)}
+  .ci .ttl{font-size:26px;line-height:52px;height:52px}
+  .bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden}
+  .bar div{height:100%;border-radius:4px}
+  @media (max-width:640px){
+    .subnav{top:0;padding-top:8px}
+    .tdot{top:2px;right:calc(50% - 20px)}
+    .tdot.n{top:0}
+    .tabs button{font-size:10.5px}
+  }
+
   /* ================= Mode Noël (body.xmas, voir xmas.js) ================= */
   .switch{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
   .switch input{width:18px;height:18px;accent-color:var(--accent)}
