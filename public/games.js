@@ -9,6 +9,8 @@ const frac = (text, re, den) => {
   return m ? (/x/i.test(m[1]) ? 'X' : +m[1]) : undefined;
 };
 
+const OTHER_GAME = /wordle|globle|angle|minecraftle|poople|krillion|noillirk|perceptle|magnitudle|size\s*it\s*up|eraly|connections|strands|worldle|tradle|flagle|travle|framed|bandle|costcodle|nerdle|contexto|waffle|quordle|octordle|timeguessr/i;
+
 export const PRESETS = {
   wordle: { name: 'Wordle', ic: '🟩', url: 'https://www.nytimes.com/games/wordle/index.html', sub: 'essais /6', lower: true, min: 1, max: 6, fail: 7, canFail: true,
     parse: t => { const m = t.match(/Wordle[\s#]*[\d\s., ]*?\s([1-6Xx])\s*\/\s*6/i); return m ? (/x/i.test(m[1]) ? 'X' : +m[1]) : undefined; } },
@@ -57,6 +59,25 @@ export const PRESETS = {
       else if ((m = s.match(/(\d[\d\s., ]{0,4})\s*(?:pts|points?)\b/i))) v = num(m[1]);
       else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d{1,3})(?!\d)/i))) v = +m[1];
       return (v != null && v <= 700) ? v : undefined; } },
+  // Draw the Plot : 5 graphiques, jusqu'à 1 000 pts chacun (total /5000). Format de partage non vérifié : lecture tolérante.
+  drawtheplot: { name: 'Draw the Plot', ic: '📈', url: 'https://drawtheplot.com/', sub: 'points /5000', lower: false, min: 0, max: 5000, canFail: false,
+    parse: t => { let s = seg(t, /draw\s*the\s*plot|drawtheplot/i, 600); if (!s) return;
+      // on s'arrête au jeu suivant collé à la suite, pour ne pas lui voler son score
+      const lines = s.split('\n'); const end = lines.findIndex((l, i) => i > 0 && OTHER_GAME.test(l)); if (end > 0) s = lines.slice(0, end).join('\n');
+      s = s.replace(/drawtheplot\.\w+\S*/gi, ' ').replace(/#\s*\d+/g, ' ').replace(/\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g, ' ');
+      let m, v;
+      if ((m = s.match(/(\d[\d\s., ]{0,6}?)\s*\/\s*5[\s., ]?000(?!\d)/))) v = num(m[1]);
+      else if ((m = s.match(/(?:score|total)\s*[:=]?\s*(\d[\d., ]{0,5}(?:\s\d{3})?)(?!\d)/i))) v = num(m[1]);
+      else if ((m = s.match(/(\d[\d., ]{0,5}(?:\s\d{3})?)\s*(?:pts|points?)\b/gi)) && m.length === 1) v = num(m[0]);
+      else { // un score par manche (5 manches /1000) : on additionne
+        const r = [...s.matchAll(/(?:^|[^\d])(\d{1,4})(?:\s*\/\s*1[\s.,]?000)?(?!\d)/g)].map(x => +x[1]).filter(x => x <= 1000);
+        if (r.length === 5) v = r.reduce((a, b) => a + b, 0);
+      }
+      if (v == null) { // « J'ai fait 3 210 points sur Draw the Plot » : score juste avant le nom, sur la même ligne
+        const i = t.search(/draw\s*the\s*plot|drawtheplot/i), line = t.slice(t.lastIndexOf('\n', i) + 1, i);
+        if ((m = line.match(/(\d[\d.,\u202f]{0,5}(?:\s\d{3})?)\s*(?:\/\s*5[\s.,\u202f]?000|pts|points?)/i))) v = num(m[1]);
+      }
+      return (v != null && v <= 5000) ? v : undefined; } },
   connections: { name: 'Connections', ic: '🟪', url: 'https://www.nytimes.com/games/connections', sub: 'erreurs /4', lower: true, min: 0, max: 3, fail: 4, canFail: true,
     parse: t => { const s = seg(t, /connections/i, 800); if (!s) return; const rows = s.split('\n').map(l => [...l.matchAll(/🟨|🟩|🟦|🟪/gu)].map(x => x[0])).filter(r => r.length === 4);
       if (!rows.length) return; const solved = rows.filter(r => r.every(x => x === r[0])).length; return solved >= 4 ? rows.length - solved : 'X'; } },
@@ -96,6 +117,7 @@ const DETAILS = {
   perceptle: ['5 épreuves de perception (compter, trajectoire, angle, rythme, proportion), chacune sur 100 ; le score est la moyenne. Pas de compte à rebours, mais certaines épreuves demandent des réflexes. Le vendredi, les règles changent.', 'Sans chrono'],
   magnitudle: ['Mode Size It Up : redimensionner des silhouettes à la taille réelle d\'objets, par rapport à une référence. 5 comparaisons, 500 pts max.', 'Sans chrono'],
   eraly: ['Deviner l\'année de 7 moments historiques : année exacte = 100 pts, puis 85, 60, 30 ou 10 selon l\'écart.', '25 s / question'],
+  drawtheplot: ['Prolonger la courbe de 5 vrais graphiques (ou deviner au curseur) : jusqu\'à 1 000 pts par manche selon la précision.', 'Sans chrono'],
   connections: ['Regrouper 16 mots en 4 groupes de 4 au thème caché. 4 erreurs maximum.', 'Sans chrono'],
   strands: ['Trouver les mots d\'un thème caché dans une grille de lettres, dont le « spangram » qui la traverse. On compte les indices utilisés.', 'Sans chrono'],
   worldle: ['Reconnaître un pays à sa silhouette en 6 essais, avec distance et direction à chaque essai.', 'Sans chrono'],
@@ -114,7 +136,7 @@ const DETAILS = {
 };
 for (const [id, [desc, timer]] of Object.entries(DETAILS)) if (PRESETS[id]) Object.assign(PRESETS[id], { desc, timer });
 
-export const DEFAULT_GAMES = ['wordle', 'globle', 'angle', 'minecraftle', 'poople', 'krillion', 'noillirk', 'perceptle', 'magnitudle', 'eraly'].map(id => ({ id, active: true }));
+export const DEFAULT_GAMES = ['wordle', 'globle', 'angle', 'minecraftle', 'poople', 'krillion', 'noillirk', 'perceptle', 'magnitudle', 'eraly', 'drawtheplot'].map(id => ({ id, active: true }));
 
 function customParser(g) {
   const kw = (g.keyword || g.name || '').trim(); if (!kw) return () => undefined;
