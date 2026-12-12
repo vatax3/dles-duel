@@ -12,6 +12,7 @@ Petite app auto-hébergée pour comparer chaque jour vos scores de jeux quotidie
 - **Points au classement** sur chaque jeu (10, 7, 5, 3, 2, 1 selon la place), podium du jour, confettis pour le vainqueur, image du résultat à partager.
 - **Saisie express** : bouton « Coller », enregistrement automatique, jeux pas encore joués en haut avec un bouton « Jouer ».
 - Stats (7 j / 30 j / tout) : classement aux points, points cumulés, face-à-face, stats par jeu, palmarès hebdo et mensuel, badges.
+- **Saisons semaine et mois** avec récompenses, **profil** (stats perso, forces et faiblesses, rival), **avatar** à personnaliser, **pièces, coffres, boutique et cartes bonus**.
 - **Récap hebdo** chaque lundi matin sur la notification (heure réglable avec `RECAP_HOUR`).
 - Historique, export CSV/JSON, emoji et couleur par joueur.
 - **Zéro dépendance** : Node ≥ 22.13 (SQLite intégré à Node), une seule image, un seul volume.
@@ -79,6 +80,16 @@ curl -X POST -H "Authorization: Bearer <jeton>" --data-binary "Wordle 1 602 4/6"
 
 Dans la démo : *Historique → Sauvegarde JSON*. Ici : *Réglages → Importer une sauvegarde…*. Les joueurs Val et Pips sont créés automatiquement et la liste des jeux est reprise.
 
+## Saisons, pièces, coffres et cartes
+
+- **Saisons** : classement de la semaine (lundi → dimanche) et du mois, onglet *Saison*. Points = points de place du jour + cartes bonus. Départage : journées gagnées, puis jours joués.
+- **Pièces 🪙** : +10 par jour posté, +15 si tu gagnes la journée (versées le lendemain). Fin de semaine : 100 / 60 / 40 pièces + coffre pour le podium, 20 pour les autres (3 jours joués min.). Fin de mois : 300 / 150 / 100 + coffre (épique pour le 1er, avec un titre unique de champion), 50 pour les autres (7 jours min.).
+- **Coffres** (commun, rare, épique) : 3 tirages chacun (objets d'avatar, cartes ou pièces ; un doublon devient des pièces). À ouvrir dans *Profil*.
+- **Boutique** (*Profil*) : 6 objets qui changent chaque lundi, les cartes et le coffre commun.
+- **Avatar** : tête à la couleur du joueur + chapeau, lunettes, visage, yeux, bouche, fond, cadre et titre (une soixantaine d'objets, de commune à légendaire).
+- **Cartes bonus** : une par jour, posée **la veille** avant minuit, face cachée, révélée à minuit (on ne peut pas jouer puis choisir). Double, Tout ou rien, Duel, Gel, Bouclier, Joker. Elles changent le total du jour et la saison, pas les stats par jeu.
+- Tout est réglé par le serveur, une seule fois (journal des pièces en base) : un redémarrage ne verse rien en double. Au lancement, chaque joueur reçoit 100 pièces, un coffre commun et une carte Double ; pas de rétroactif sur l'historique.
+
 ## Sauvegarde et mise à jour
 
 - Sauvegarde : copie le dossier `./data` (ou *Réglages → Télécharger la sauvegarde JSON*).
@@ -95,6 +106,9 @@ node --watch server.js
 ```
 server.js            API + fichiers statiques + SSE + notifications (node:http, node:sqlite)
 public/games.js      catalogue, lecture des partages, règles de comparaison (partagé front/serveur)
+public/economy.js    saisons, pièces, objets, coffres, cartes (partagé front/serveur)
+public/avatar.js     dessin des avatars (SVG)
+public/xmas.js       mode Noël (neige, guirlande)
 public/app.js        interface
 public/index.html    page
 public/sw.js         service worker (installation PWA)

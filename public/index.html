@@ -50,7 +50,8 @@
 
   <div class="tabs">
     <button data-tab="today" class="on"><span class="ti">📅</span>Le jour</button>
-    <button data-tab="history"><span class="ti">📜</span>Historique</button>
+    <button data-tab="season"><span class="ti">🏅</span>Saison</button>
+    <button data-tab="profile"><span class="ti">👤</span>Profil</button>
     <button data-tab="stats"><span class="ti">📊</span>Stats</button>
     <button data-tab="settings"><span class="ti">⚙️</span>Réglages</button>
   </div>
@@ -85,16 +86,11 @@
     </div>
   </section>
 
-  <!-- HISTORIQUE -->
-  <section id="tab-history" class="hidden">
-    <div class="card">
-      <div class="row between" style="margin-bottom:10px">
-        <h2 style="margin:0">Tous les jours</h2>
-        <button class="sm" id="copyCsv">Copier en CSV</button>
-      </div>
-      <div class="scroll" id="history"></div>
-    </div>
-  </section>
+  <!-- SAISON -->
+  <section id="tab-season" class="hidden"><div id="season"></div></section>
+
+  <!-- PROFIL -->
+  <section id="tab-profile" class="hidden"><div id="profile"></div></section>
 
   <!-- STATS -->
   <section id="tab-stats" class="hidden">
@@ -117,6 +113,13 @@
     </div>
     <div class="card"><h2>Palmarès</h2><div id="palmares"></div></div>
     <div class="card"><h2>Badges</h2><div id="badges"></div></div>
+    <div class="card">
+      <div class="row between" style="margin-bottom:10px">
+        <h2 style="margin:0">Tous les jours</h2>
+        <button class="sm" id="copyCsv">Copier en CSV</button>
+      </div>
+      <div class="scroll" id="history"></div>
+    </div>
   </section>
 
   <!-- RÉGLAGES -->

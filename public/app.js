@@ -1,4 +1,7 @@
 import { PRESETS, DEFAULT_GAMES, RANK_POINTS, resolveGame, parseShare, dayResult as computeDay } from './games.js';
+import { ITEMS, SLOTS, CARDS, CHESTS, RARITIES, REWARDS, DAILY, itemById, applyCards, seasonStandings, rewardFor, itemPrice,
+  periodRange, periodKey, addDays, monthName } from './economy.js';
+import { avatarEl, avatarImage, avatarSVG } from './avatar.js';
 import { isXmasSeason, xmasEnabled, xmasOn, applyXmas, xmasBurst, decorateShare } from './xmas.js';
 
 // ================= Utils =================
@@ -32,7 +35,7 @@ function toast(msg, err = false) { const t = $('#toast'); t.textContent = msg; t
 
 class Locked extends Error { }
 async function api(path, opts = {}) {
-  const res = await fetch(path, { credentials: 'same-origin', ...opts, headers: { ...(opts.body && typeof opts.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
+  const res = await fetch(path, { credentials: 'same-origin', ...opts, headers: { ...(opts.body && typeof opts.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(meId ? { 'X-Player': meId } : {}), ...(opts.headers || {}) } });
   let data = null; try { data = await res.json(); } catch { }
   if (res.status === 401 && data?.locked) { showGate('code'); throw new Locked('Code requis'); }
   if (!res.ok) throw Object.assign(new Error(data?.error || `Erreur ${res.status}`), { status: res.status, data });
@@ -42,6 +45,7 @@ async function api(path, opts = {}) {
 // ================= État =================
 let players = [], meId = store.get('dd_me'), accessCode = false, notifyOn = false;
 let scores = [], gameConfig = null, GAMES = [];
+let eco = { coins: {}, inventory: {}, chests: {}, plays: [], pending: {}, awards: [], shop: [], start: '', tomorrow: '' };
 let selDate = today(), forId = null, period = '30', statGame = null;
 
 const PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
@@ -59,12 +63,24 @@ const activeGames = () => GAMES.filter(g => g.active);
 const docOf = (date, p) => scores.find(s => s.date === date && s.player === p);
 const allDates = () => [...new Set(scores.map(s => s.date))].sort();
 const cache = new Map();
-function dayResult(date) {
-  if (cache.has(date)) return cache.get(date);
+// Résultat brut d'une journée (points de place uniquement)
+function rawDay(date) {
+  const k = 'raw:' + date; if (cache.has(k)) return cache.get(k);
   const docs = {}; for (const s of scores) if (s.date === date) docs[s.player] = s;
   const ids = players.map(p => p.id).filter(id => docs[id]);
-  const r = computeDay(GAMES, ids, docs); r.ids = ids; cache.set(date, r); return r;
+  const r = computeDay(GAMES, ids, docs); r.ids = ids; cache.set(k, r); return r;
 }
+const playsOn = date => eco.plays.filter(x => x.date === date);
+// Résultat avec les cartes : points = total (place + cartes), raw = points de place, dayWinner selon le total
+function dayResult(date) {
+  if (cache.has(date)) return cache.get(date);
+  const r0 = rawDay(date), c = applyCards(r0, playsOn(date));
+  const r = { ...r0, raw: r0.points, points: c.total, bonus: c.bonus, cards: c.details, dayWinner: r0.compared ? c.winner : r0.dayWinner };
+  cache.set(date, r); return r;
+}
+const avatarOf = id => playerById(id)?.avatar || null;
+const av = (id, size = 32, cls = '') => avatarEl(avatarOf(id), colorHex(id), size, cls);
+const titleOf = id => itemById(avatarOf(id)?.title)?.name || '';
 const isWin = (w, p) => Array.isArray(w) && w.includes(p);
 // joueurs « habituels » : non archivés et ayant joué ces 14 derniers jours
 const regulars = () => { const from = shiftDate(today(), -14); const s = new Set(scores.filter(x => x.date >= from).map(x => x.player)); return activePlayers().filter(p => s.has(p.id)).map(p => p.id); };
@@ -104,7 +120,7 @@ $('#lockBtn').addEventListener('click', async () => { try { await api('/api/lock
 let es = null;
 async function loadState() {
   const s = await api('/api/state');
-  players = s.players; gameConfig = s.games; scores = s.scores; accessCode = s.accessCode; notifyOn = s.notify;
+  players = s.players; gameConfig = s.games; scores = s.scores; accessCode = s.accessCode; notifyOn = s.notify; if (s.eco) eco = s.eco;
   setGames();
 }
 function connectEvents() {
@@ -287,8 +303,10 @@ $('#todayBtn').addEventListener('click', () => setDate(today()));
 // ================= Onglets =================
 function showTab(name) {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
-  for (const t of ['today', 'history', 'stats', 'settings']) $('#tab-' + t).classList.toggle('hidden', t !== name);
+  for (const t of ['today', 'season', 'profile', 'stats', 'settings']) $('#tab-' + t).classList.toggle('hidden', t !== name);
   if (name === 'stats') renderStats();
+  if (name === 'season') renderSeason();
+  if (name === 'profile') { if (!profId || !playerById(profId)) profId = meId; renderProfile(); }
   scrollTo(0, 0);
 }
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -304,8 +322,13 @@ function renderHead() {
   const c = {};
   for (const d of allDates()) { const w = dayResult(d).dayWinner; if (w && w !== 'tie') c[w] = (c[w] || 0) + 1; }
   const top = Object.entries(c).sort((a, b) => b[1] - a[1]);
-  top.slice(0, 3).forEach(([p, n]) => box.append(el('span', { class: 'pill', title: 'Journées gagnées' }, dot(p), `${label(p)} 🏆${n}`)));
+  top.slice(0, 3).forEach(([p, n]) => box.append(el('span', { class: 'pill hp', title: 'Journées gagnées' }, av(p, 20), `${nameOf(p)} 🏆${n}`)));
   if (top.length > 3) box.append(el('span', { class: 'pill' }, `+${top.length - 3}`));
+  if (meId) {
+    const nChests = (eco.chests[meId] || []).length;
+    box.append(el('button', { class: 'pill coinpill', title: 'Ton profil : pièces, coffres, boutique', onclick: () => showTab('profile') },
+      `🪙 ${fmtN(eco.coins[meId] || 0)}`, nChests ? el('span', { class: 'chestdot' }, `🎁${nChests}`) : null));
+  }
 }
 function dayOrder(r) { return [...r.ids].sort((a, b) => r.points[b] - r.points[a] || r.wins[b] - r.wins[a]); }
 function placeOf(r, order) { const pl = {}; order.forEach((p, i) => { pl[p] = i > 0 && r.points[p] === r.points[order[i - 1]] ? pl[order[i - 1]] : i + 1; }); return pl; }
@@ -321,8 +344,8 @@ function renderDuel() {
   if (r.compared) {
     const pod = el('div', { class: 'podium' });
     const step = (p, cls) => p ? el('div', { class: `step ${cls}`, style: `border-top:4px solid ${color(p)}` },
-      el('div', { class: 'emo' }, emojiOf(p) || ['🥇', '🥈', '🥉'][pl[p] - 1] || '🎖️'),
-      el('div', { class: 'nm' }, nameOf(p)), el('div', { class: 'pts' }, r.points[p]), el('div', { class: 'pl' }, `${pl[p] === 1 ? '1er' : `${pl[p]}e`} · ${r.wins[p]} jeu${r.wins[p] > 1 ? 'x' : ''} gagné${r.wins[p] > 1 ? 's' : ''}`))
+      el('div', { class: 'emo' }, av(p, cls === 's1' ? 64 : 52)),
+      el('div', { class: 'nm' }, label(p)), el('div', { class: 'pts' }, r.points[p], bonusChip(r, p)), el('div', { class: 'pl' }, `${pl[p] === 1 ? '1er' : `${pl[p]}e`} · ${r.wins[p]} jeu${r.wins[p] > 1 ? 'x' : ''} gagné${r.wins[p] > 1 ? 's' : ''}`))
       : el('div', { class: 'step empty' });
     pod.append(step(order[1], 's2'), step(order[0], 's1'), step(order[2], 's3'));
     box.append(pod);
@@ -332,13 +355,14 @@ function renderDuel() {
     for (const p of (r.compared ? order.slice(3) : order)) {
       const played = GAMES.filter(g => r.docs[p]?.[g.id] != null).length;
       rank.append(el('div', { class: 'r' }, el('div', { class: 'pos' }, r.compared ? `${pl[p]}.` : '·'),
-        el('div', {}, dot(p), el('b', {}, label(p)), el('div', { class: 'sub' }, `${played} jeu${played > 1 ? 'x' : ''} joué${played > 1 ? 's' : ''}`)),
-        el('div', { class: 'pts', title: 'Points du jour' }, r.compared ? r.points[p] : '–')));
+        el('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, av(p, 30), el('div', {}, el('b', {}, label(p)), el('div', { class: 'sub' }, `${played} jeu${played > 1 ? 'x' : ''} joué${played > 1 ? 's' : ''}`))),
+        el('div', { class: 'pts', title: 'Points du jour' }, r.compared ? r.points[p] : '–', r.compared ? bonusChip(r, p) : null)));
     }
     box.append(rank);
   }
   const msg = r.ids.length < 2 ? 'Il faut au moins deux joueurs pour comparer.' : r.dayWinner === 'tie' ? 'Égalité en tête.' : !r.compared ? 'Aucun jeu en commun.' : r.dayWinner ? `🏆 ${label(r.dayWinner)} mène la journée.` : null;
   box.append(el('div', { class: 'hint', style: 'margin:0 0 10px' }, [msg, waiting.length ? `En attente de ${waiting.map(nameOf).join(', ')}.` : null].filter(Boolean).join(' ')));
+  box.append(...cardsOfDay(selDate, r));
   const t = el('table');
   t.append(el('tr', {}, el('th', {}, 'Jeu'), ...order.map(p => el('th', {}, label(p)))));
   for (const g of GAMES.filter(g => g.active || r.ids.some(p => r.docs[p]?.[g.id] != null))) {
@@ -349,6 +373,7 @@ function renderDuel() {
         rk && rk[p] ? el('small', { class: 'rk', title: `${rk[p]}e place` }, `+${RANK_POINTS[rk[p] - 1] ?? 1}`) : null);
     })));
   }
+  if (r.compared && order.some(p => r.bonus[p])) t.append(el('tr', {}, el('td', {}, '🃏 Cartes'), ...order.map(p => el('td', { class: 'v' }, r.bonus[p] ? (r.bonus[p] > 0 ? `+${r.bonus[p]}` : r.bonus[p]) : '·'))));
   t.append(el('tr', {}, el('td', {}, el('b', {}, 'Total')), ...order.map(p => el('td', { class: 'v' }, el('b', {}, r.compared ? r.points[p] : '–')))));
   box.append(el('div', { class: 'scroll' }, t));
   // confettis : une fois par jour et par appareil, quand tous les habitués ont posté
@@ -380,6 +405,7 @@ $('#shareImg').addEventListener('click', async () => {
   const r = dayResult(selDate); if (!r.compared) return;
   const order = dayOrder(r), pl = placeOf(r, order);
   const games = GAMES.filter(g => r.ids.some(p => r.docs[p]?.[g.id] != null));
+  const imgs = Object.fromEntries(await Promise.all(order.map(async p => [p, await avatarImage(avatarOf(p), colorHex(p), 128)])));
   const W = 1080, rowH = 64, colW = Math.min(170, Math.floor((W - 380) / Math.max(1, order.length)));
   const H = 260 + order.length * 92 + 70 + games.length * rowH + 90;
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
@@ -393,10 +419,12 @@ $('#shareImg').addEventListener('click', async () => {
   order.forEach((p, i) => {
     x.fillStyle = i === 0 ? '#2a2312' : '#171a21'; roundRect(x, 60, y, W - 120, 76, 14); x.fill();
     if (i === 0) { x.strokeStyle = '#e5b53b'; x.lineWidth = 2; x.stroke(); }
-    x.fillStyle = colorHex(p); x.beginPath(); x.arc(110, y + 38, 12, 0, 7); x.fill();
+    if (imgs[p]) x.drawImage(imgs[p], 70, y + 10, 56, 56); else { x.fillStyle = colorHex(p); x.beginPath(); x.arc(110, y + 38, 12, 0, 7); x.fill(); }
     x.fillStyle = '#8b93a5'; x.font = font(700, 30, true); x.fillText(`${pl[p]}.`, 140, y + 49);
     x.fillStyle = '#e9ecf2'; x.font = font(700, 34); x.fillText(`${label(p)}${p === r.dayWinner ? '  🏆' : ''}`, 200, y + 50);
-    x.font = font(700, 38, true); x.textAlign = 'right'; x.fillText(`${r.points[p]} pts`, W - 90, y + 52); x.textAlign = 'left';
+    x.font = font(700, 38, true); x.textAlign = 'right'; x.fillText(`${r.points[p]} pts`, W - 90, y + 52);
+    if (r.bonus?.[p]) { const pw = x.measureText(`${r.points[p]} pts`).width; x.font = font(700, 24, true); x.fillStyle = r.bonus[p] > 0 ? '#e5b53b' : '#d65c5c'; x.fillText(`🃏 ${signed(r.bonus[p])}`, W - 110 - pw, y + 50); }
+    x.textAlign = 'left';
     y += 92;
   });
   y += 30;
@@ -626,8 +654,7 @@ function longestStreak(dates) {
   for (const d of dates) { cur = prev && shiftDate(prev, 1) === d ? cur + 1 : 1; best = Math.max(best, cur); prev = d; }
   return best;
 }
-function renderBadges() {
-  const box = $('#badges'); box.innerHTML = '';
+function badgeDefs() {
   const byP = {};
   for (const s of scores) (byP[s.player] ||= []).push(s);
   const dayWins = {}, perfect = {};
@@ -652,6 +679,11 @@ function renderBadges() {
     { ic: '📏', name: 'Bon coup d\'œil', game: 'magnitudle', tip: 'Magnitudle à 450 ou plus', n: p => count(p, 'magnitudle', v => v >= 450) },
     { ic: '🕰️', name: 'Historien', game: 'eraly', tip: 'Eraly à 600 points ou plus', n: p => count(p, 'eraly', v => v >= 600) },
   ].filter(b => !b.game || has(b.game));
+  return { DEFS, byP };
+}
+function renderBadges() {
+  const box = $('#badges'); box.innerHTML = '';
+  const { DEFS, byP } = badgeDefs();
   const ids = activePlayers().map(p => p.id).filter(p => byP[p]);
   if (!ids.length) { box.append(el('div', { class: 'empty' }, 'Pas encore de badges.')); return; }
   const wrap = el('div', { class: 'badges' });
@@ -782,6 +814,277 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = 
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('#installWrap').classList.add('hidden'); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
 
+// ================= Cartes bonus : affichage dans « Le jour » =================
+const fmtN = n => Number(n).toLocaleString('fr-FR');
+const signed = n => n > 0 ? `+${n}` : String(n);
+const gameName = id => { const g = GAMES.find(x => x.id === id); return g ? `${g.ic} ${g.name}` : id; };
+function bonusChip(r, p) {
+  const b = r.bonus?.[p]; if (!b) return null;
+  return el('span', { class: 'bchip' + (b < 0 ? ' neg' : ''), title: `Points de place : ${r.raw[p]} · cartes : ${signed(b)}` }, `🃏 ${signed(b)}`);
+}
+function playText(x) {
+  const c = CARDS[x.card]; if (!c) return '';
+  return `${c.ic} ${c.name}${x.game ? ` sur ${gameName(x.game)}` : ''}${x.target ? ` contre ${nameOf(x.target)}` : ''}`;
+}
+function cardsOfDay(date, r) {
+  const out = [];
+  if (r.cards?.length) {
+    const box = el('div', { class: 'cardsday' }, el('div', { class: 'cdt' }, '🃏 Cartes du jour'));
+    for (const d of r.cards) {
+      const eff = Object.entries(d.deltas).filter(([, n]) => n).map(([p, n]) => `${nameOf(p)} ${signed(n)}`).join(', ');
+      box.append(el('div', { class: 'cdl' }, av(d.player, 22), el('b', {}, nameOf(d.player)), ' · ', playText(d), ' → ',
+        el('span', { class: eff ? 'eff' : 'muted' }, eff || d.note || 'sans effet'), eff && d.note ? el('span', { class: 'muted' }, ` (${d.note})`) : null));
+    }
+    out.push(box);
+  }
+  if (date === today()) {
+    const ps = Object.keys(eco.pending || {}).filter(p => playerById(p));
+    if (ps.length) out.push(el('div', { class: 'hint', style: 'margin:0 0 10px' }, `🂠 Pour demain : ${ps.map(nameOf).join(', ')} ${ps.length > 1 ? 'ont' : 'a'} posé une carte face cachée.`));
+  }
+  return out;
+}
+
+// ================= Saison (semaine / mois) =================
+let seasonKind = 'week', seasonKey = null;
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+function countdownTo(lastDay) {
+  const ms = parseIso(addDays(lastDay, 1)) - Date.now(); if (ms <= 0) return 'bientôt';
+  const h = Math.floor(ms / 36e5), d = Math.floor(h / 24);
+  return d ? `${d} j ${h % 24} h` : h ? `${h} h ${Math.floor(ms / 6e4) % 60} min` : `${Math.max(1, Math.floor(ms / 6e4))} min`;
+}
+const rewardText = rw => rw ? [`${rw.coins} 🪙`, rw.chest && `${CHESTS[rw.chest].ic} ${CHESTS[rw.chest].name.toLowerCase()}`, rw.title && '👑 titre de champion'].filter(Boolean).join(' + ') : '';
+function renderSeason() {
+  const box = $('#season'); box.innerHTML = '';
+  const cur = periodKey(seasonKind, today());
+  if (!seasonKey || seasonKey > cur || seasonKey.length !== cur.length) seasonKey = cur;
+  const [a, b] = periodRange(seasonKind, seasonKey);
+  const isCur = seasonKey === cur;
+  const st = seasonStandings(allDates().filter(d => d >= a && d <= b), rawDay, playsOn);
+  const title = seasonKind === 'week' ? `Semaine du ${fmtShort(a)} au ${fmtShort(b)}` : cap(monthName(seasonKey));
+  const seg = el('div', { class: 'seg' }, ...[['week', 'Semaine'], ['month', 'Mois']].map(([k, t]) =>
+    el('button', { class: seasonKind === k ? 'on' : '', onclick: () => { seasonKind = k; seasonKey = null; renderSeason(); } }, t)));
+  const prevKey = periodKey(seasonKind, addDays(a, -1)), nextKey = periodKey(seasonKind, addDays(b, 1));
+  const nav = el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
+    el('button', { 'aria-label': 'Période précédente', disabled: !allDates().some(d => d < a), onclick: () => { seasonKey = prevKey; renderSeason(); } }, '‹'),
+    el('b', { class: 'stitle' }, title),
+    el('button', { 'aria-label': 'Période suivante', disabled: isCur, onclick: () => { seasonKey = nextKey; renderSeason(); } }, '›'));
+  const card = el('div', { class: 'card' }, el('div', { class: 'row between', style: 'margin-bottom:6px' }, seg, nav),
+    el('div', { class: 'hint', style: 'margin:0 0 12px' }, isCur ? `⏳ En cours · fin dans ${countdownTo(b)}` : b < eco.start ? 'Terminée (avant le lancement des récompenses)' : 'Terminée'));
+  box.append(card);
+  if (!st.length) { card.append(el('div', { class: 'empty' }, 'Pas encore de journée en duel sur cette période.')); }
+  const awarded = p => eco.awards.find(x => x.kind === seasonKind && x.key === seasonKey && x.player === p);
+  const list = el('div', { class: 'srank' });
+  for (const s of st) {
+    const got = awarded(s.p), plan = isCur ? rewardFor(seasonKind, s) : null;
+    const rw = got ? rewardText({ coins: got.coins, chest: got.chest, title: got.title }) : plan ? rewardText(plan) : '';
+    list.append(el('div', { class: 'sr' + (s.place === 1 ? ' first' : '') },
+      el('div', { class: 'pos' }, ['🥇', '🥈', '🥉'][s.place - 1] || `${s.place}.`),
+      av(s.p, 44),
+      el('div', { class: 'who' }, el('b', {}, label(s.p)), titleOf(s.p) ? el('span', { class: 'ptitle' }, titleOf(s.p)) : null,
+        el('div', { class: 'sub' }, `${s.days} j joué${s.days > 1 ? 's' : ''} · ${s.wins} journée${s.wins > 1 ? 's' : ''} gagnée${s.wins > 1 ? 's' : ''}`),
+        rw ? el('div', { class: 'rw' + (got ? ' got' : '') }, got ? `✓ Reçu : ${rw}` : `À gagner : ${rw}`) : null),
+      el('div', { class: 'pts' }, fmtN(s.pts), s.bonus ? el('small', { class: 'bchip' + (s.bonus < 0 ? ' neg' : '') }, `🃏 ${signed(s.bonus)}`) : null)));
+  }
+  card.append(list);
+  const R = REWARDS[seasonKind];
+  box.append(el('div', { class: 'card' }, el('h2', {}, 'Récompenses'),
+    el('div', { class: 'rwgrid' },
+      ...R.podium.map((rw, i) => el('div', { class: 'rwc' }, el('div', { class: 'medal' }, ['🥇', '🥈', '🥉'][i]), el('div', {}, rewardText(rw)))),
+      el('div', { class: 'rwc' }, el('div', { class: 'medal' }, '🎖️'), el('div', {}, `${R.rest.coins} 🪙 si ${R.rest.minDays} jours joués ou plus`))),
+    el('div', { class: 'hint' }, `Chaque jour : +${DAILY.played} 🪙 si tu postes, +${DAILY.winner} 🪙 de plus si tu gagnes la journée (versés le lendemain). Points de saison = points de place + cartes ; à égalité, on départage aux journées gagnées puis aux jours joués. Les récompenses tombent à la fin ${seasonKind === 'week' ? 'de la semaine (dimanche minuit)' : 'du mois'}.`)));
+}
+
+// ================= Profil =================
+let profId = null, avSlot = 'hat', modalOpen = false;
+const ownedItems = p => Object.keys(eco.inventory[p] || {}).filter(id => itemById(id));
+const owns = (p, id) => itemById(id)?.free || !!eco.inventory[p]?.[id];
+const rarityTag = r => el('span', { class: 'rar', style: `color:${RARITIES[r].color};border-color:${RARITIES[r].color}` }, RARITIES[r].name);
+async function ecoCall(path, method, body) {
+  try { const r = await api(path, { method, body: JSON.stringify({ player: meId, ...body }) }); await loadState(); cache.clear(); return r; }
+  catch (e) { if (!(e instanceof Locked)) toast(e.message, true); return null; }
+}
+function renderProfile() {
+  const box = $('#profile'); box.innerHTML = '';
+  if (!playerById(profId)) profId = meId;
+  const p = profId, mine = p === meId;
+  box.append(el('div', { class: 'row', style: 'gap:6px;margin-bottom:12px' }, ...activePlayers().map(x =>
+    el('button', { class: 'chip' + (x.id === p ? ' on' : ''), onclick: () => { profId = x.id; renderProfile(); } }, av(x.id, 20), nameOf(x.id), x.id === meId ? ' (toi)' : ''))));
+  box.append(profileHero(p), profileStats(p));
+  if (mine) box.append(cardsPanel(), chestsPanel(), avatarPanel(), shopPanel());
+}
+function profileHero(p) {
+  const wk = eco.awards.filter(x => x.player === p && x.kind === 'week' && x.place === 1).length;
+  const mo = eco.awards.filter(x => x.player === p && x.kind === 'month' && x.place === 1);
+  const nItems = ownedItems(p).filter(id => !CARDS[id]).length, total = Object.values(ITEMS).filter(i => !i.free).length;
+  return el('div', { class: 'card hero' }, av(p, 112, 'big'),
+    el('div', { class: 'hinfo' }, el('div', { class: 'hname' }, label(p)), titleOf(p) ? el('div', { class: 'ptitle big' }, titleOf(p)) : null,
+      el('div', { class: 'row', style: 'gap:6px;margin-top:8px' },
+        el('span', { class: 'pill coin' }, `🪙 ${fmtN(eco.coins[p] || 0)}`),
+        el('span', { class: 'pill', title: 'Objets d\'avatar collectionnés' }, `🎨 ${nItems}/${total}`),
+        wk ? el('span', { class: 'pill w', title: 'Semaines gagnées' }, `🏆 ×${wk}`) : null,
+        ...mo.map(x => el('span', { class: 'pill w', title: 'Champion du mois' }, `👑 ${cap(monthName(x.key))}`)))));
+}
+function profileStats(p) {
+  const card = el('div', { class: 'card' }, el('h2', {}, 'Statistiques'));
+  const days = allDates().filter(d => dayResult(d).compared && dayResult(d).ids.includes(p));
+  if (!days.length) { card.append(el('div', { class: 'empty' }, 'Pas encore de journée en duel.')); return card; }
+  const pts = days.map(d => dayResult(d).points[p]), won = days.filter(d => dayResult(d).dayWinner === p);
+  const best = days.reduce((a, d) => dayResult(d).points[p] > dayResult(a).points[p] ? d : a, days[0]);
+  const posted = scores.filter(s => s.player === p).map(s => s.date).sort();
+  let cur = 0; for (let d = posted.includes(today()) ? today() : shiftDate(today(), -1); posted.includes(d); d = shiftDate(d, -1)) cur++;
+  const tiles = [['Jours en duel', days.length], ['Journées gagnées', `${won.length} (${Math.round(100 * won.length / days.length)} %)`], ['Points / jour', (pts.reduce((a, b) => a + b, 0) / days.length).toFixed(1)],
+    ['Meilleur jour', `${dayResult(best).points[p]} pts · ${fmtShort(best)}`], ['Série en cours', `${cur} j`], ['Meilleure série', `${longestStreak(posted)} j`]];
+  card.append(el('div', { class: 'stats-grid' }, ...tiles.map(([k, v]) => el('div', { class: 'stat' }, el('div', { class: 'k' }, k), el('div', { class: 'val sm' }, v)))));
+  // 30 derniers jours
+  const W = 600, H = 90, n = 30, bw = W / n;
+  const svg = sv('svg', { viewBox: `0 0 ${W} ${H + 16}`, class: 'spark', role: 'img', 'aria-label': 'Points des 30 derniers jours' });
+  const vals = Array.from({ length: n }, (_, i) => { const d = shiftDate(today(), i - n + 1), r = dayResult(d); return { d, v: r.compared && r.ids.includes(p) ? r.points[p] : null, w: r.dayWinner === p }; });
+  const max = Math.max(10, ...vals.map(x => x.v || 0));
+  vals.forEach((x, i) => {
+    const h = x.v == null ? 2 : Math.max(3, (x.v / max) * H);
+    const rect = sv('rect', { x: i * bw + 2, y: H - h, width: bw - 4, height: h, rx: 2, fill: x.v == null ? 'var(--line)' : colorHex(p), opacity: x.w ? 1 : 0.6 });
+    const t = sv('title', {}); t.textContent = `${fmtDate(x.d)} : ${x.v == null ? 'pas de duel' : `${x.v} pts${x.w ? ' 🏆' : ''}`}`; rect.append(t); svg.append(rect);
+  });
+  for (const [i, txt] of [[0, fmtShort(vals[0].d)], [n - 1, 'auj.']]) { const t = sv('text', { x: i * bw + bw / 2, y: H + 13, 'text-anchor': i ? 'end' : 'start', fill: 'var(--muted)', 'font-size': 11 }); t.textContent = txt; svg.append(t); }
+  card.append(el('h3', { class: 'sub3' }, '30 derniers jours'), svg);
+  // forces et faiblesses par jeu
+  const per = [];
+  for (const g of GAMES) {
+    const rk = days.map(d => dayResult(d).ranks[g.id]?.[p]).filter(Boolean); if (rk.length < 2) continue;
+    per.push({ g, n: rk.length, first: rk.filter(x => x === 1).length / rk.length, avg: rk.reduce((a, b) => a + b, 0) / rk.length });
+  }
+  per.sort((a, b) => b.first - a.first || a.avg - b.avg);
+  if (per.length) {
+    card.append(el('h3', { class: 'sub3' }, 'Forces et faiblesses'));
+    card.append(el('div', { class: 'gbars' }, ...per.map((x, i) => el('div', { class: 'gb' },
+      el('div', { class: 'gl' }, `${x.g.ic} ${x.g.name}`, i === 0 ? el('span', { class: 'tag good' }, 'point fort') : i === per.length - 1 && per.length > 2 ? el('span', { class: 'tag bad' }, 'à travailler') : null),
+      el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(x.first * 100)}%;background:${colorHex(p)}` })),
+      el('div', { class: 'gv' }, `${Math.round(x.first * 100)} % de 1res places · place moy. ${x.avg.toFixed(1)} · ${x.n} parties`)))));
+  }
+  // rival
+  const vs = {};
+  for (const d of days) { const r = dayResult(d); for (const o of r.ids) if (o !== p) { const v = vs[o] ||= { w: 0, l: 0 }; if (r.points[p] > r.points[o]) v.w++; else if (r.points[p] < r.points[o]) v.l++; } }
+  const riv = Object.entries(vs).sort((a, b) => (b[1].w + b[1].l) - (a[1].w + a[1].l) || Math.abs(a[1].w - a[1].l) - Math.abs(b[1].w - b[1].l))[0];
+  if (riv) card.append(el('div', { class: 'rival' }, '⚔️ Rival : ', av(riv[0], 24), el('b', {}, label(riv[0])), ` — ${riv[1].w} victoire${riv[1].w > 1 ? 's' : ''}, ${riv[1].l} défaite${riv[1].l > 1 ? 's' : ''} (points du jour)`));
+  // badges
+  const { DEFS } = badgeDefs();
+  const got = DEFS.map(b => ({ b, n: b.n(p) })).filter(x => x.n > 0);
+  card.append(el('h3', { class: 'sub3' }, 'Badges'), el('div', { class: 'chips' }, got.length ? got.map(({ b, n }) => el('span', { class: 'badge', title: b.tip }, `${b.ic} ${b.name}`, el('b', {}, b.fmt ? b.fmt(n) : `×${n}`))) : el('span', { class: 'hint', style: 'margin:0' }, 'Aucun pour l\'instant')));
+  return card;
+}
+
+// ---------- Cartes ----------
+let cardForm = null;
+function cardsPanel() {
+  const card = el('div', { class: 'card' }, el('h2', {}, '🃏 Tes cartes'));
+  const pend = eco.pending?.[meId];
+  if (pend && !pend.hidden) card.append(el('div', { class: 'pending' }, el('div', {}, el('b', {}, 'Posée pour demain : '), playText(pend), el('div', { class: 'hint', style: 'margin:2px 0 0' }, 'Révélée à minuit. Tu peux encore la reprendre.')),
+    el('button', { class: 'sm', onclick: async () => { if (await ecoCall('/api/eco/card', 'DELETE', {})) { toast('Carte reprise'); renderAll(); } } }, 'Reprendre')));
+  const others = Object.keys(eco.pending || {}).filter(x => x !== meId && playerById(x));
+  if (others.length) card.append(el('div', { class: 'hint', style: 'margin:0 0 10px' }, `🂠 ${others.map(nameOf).join(', ')} ${others.length > 1 ? 'ont' : 'a'} déjà posé une carte pour demain.`));
+  const hand = Object.entries(eco.inventory[meId] || {}).filter(([id]) => CARDS[id]);
+  const grid = el('div', { class: 'cgrid' });
+  if (!hand.length) grid.append(el('div', { class: 'empty' }, 'Aucune carte : ouvre des coffres ou passe à la boutique.'));
+  for (const [id, n] of hand) {
+    const c = CARDS[id];
+    const tile = el('div', { class: 'ccard' }, el('div', { class: 'cic' }, c.ic), el('div', { class: 'cn' }, c.name, n > 1 ? el('span', { class: 'qty' }, `×${n}`) : null), el('div', { class: 'cd' }, c.desc));
+    if (cardForm === id) {
+      const gsel = c.game ? el('select', {}, ...activeGames().map(g => el('option', { value: g.id }, `${g.ic} ${g.name}`))) : null;
+      const tsel = c.target ? el('select', {}, ...activePlayers().filter(x => x.id !== meId).map(x => el('option', { value: x.id }, label(x.id)))) : null;
+      tile.append(el('div', { class: 'cform' }, gsel, tsel, el('div', { class: 'row', style: 'gap:6px' },
+        el('button', { class: 'sm primary', onclick: async () => {
+          const r = await ecoCall('/api/eco/card', 'POST', { card: id, game: gsel?.value, target: tsel?.value });
+          if (r) { cardForm = null; toast(`${c.ic} ${c.name} posée pour demain, face cachée`); renderAll(); }
+        } }, 'Poser'), el('button', { class: 'sm ghost', onclick: () => { cardForm = null; renderProfile(); } }, 'Annuler'))));
+    } else tile.append(el('button', { class: 'sm', disabled: !!pend, onclick: () => { cardForm = id; renderProfile(); } }, 'Poser pour demain'));
+    grid.append(tile);
+  }
+  card.append(grid, el('div', { class: 'hint' }, 'Une carte par jour, posée la veille avant minuit, face cachée : elle est révélée à minuit et compte dans le total du jour et la saison. Les stats par jeu ne changent pas.'));
+  return card;
+}
+
+// ---------- Coffres ----------
+function chestsPanel() {
+  const list = eco.chests[meId] || [];
+  const SRC = { welcome: 'cadeau de bienvenue', week: 'récompense de la semaine', month: 'récompense du mois', shop: 'boutique' };
+  const card = el('div', { class: 'card' }, el('h2', {}, `🎁 Coffres${list.length ? ` (${list.length})` : ''}`));
+  if (!list.length) { card.append(el('div', { class: 'empty' }, 'Aucun coffre à ouvrir. Monte sur le podium de la semaine pour en gagner !')); return card; }
+  card.append(el('div', { class: 'chestlist' }, ...list.map(c => el('button', { class: `chestbtn t-${c.tier}`, onclick: () => openChest(c) },
+    el('span', { class: 'cbic' }, CHESTS[c.tier].ic), el('span', {}, el('b', {}, CHESTS[c.tier].name), el('small', {}, SRC[c.source] || c.source || '')), el('span', { class: 'go' }, 'Ouvrir')))));
+  return card;
+}
+function lootTile(x) {
+  const r = RARITIES[x.rarity], tile = el('div', { class: 'loot', style: `--rc:${r.color}` });
+  if (x.type === 'item') {
+    const it = itemById(x.id);
+    if (it.slot === 'title') tile.append(el('div', { class: 'lprev ttl' }, '🏷️'));
+    else { const s = el('div', { class: 'lprev' }); s.innerHTML = avatarSVG({ ...(avatarOf(meId) || {}), [it.slot]: it.id }, colorHex(meId), 72); tile.append(s); }
+    tile.append(el('div', { class: 'ln' }, it.name), rarityTag(x.rarity));
+  } else if (x.type === 'card') { const c = CARDS[x.id]; tile.append(el('div', { class: 'lprev big' }, c.ic), el('div', { class: 'ln' }, `Carte ${c.name}`), el('small', {}, 'carte bonus')); }
+  else tile.append(el('div', { class: 'lprev big' }, '🪙'), el('div', { class: 'ln' }, `+${x.coins} pièces`), el('small', {}, x.dup ? `doublon : ${itemById(x.dup)?.name || ''}` : rarityTag(x.rarity)));
+  return tile;
+}
+async function openChest(c) {
+  modalOpen = true;
+  const chest = el('div', { class: `bigchest shake t-${c.tier}` }, CHESTS[c.tier].ic);
+  const res = el('div', { class: 'lootgrid' });
+  const close = el('button', { class: 'primary hidden', onclick: () => { modal.remove(); modalOpen = false; renderAll(); } }, 'Super !');
+  const modal = el('div', { class: 'modal', role: 'dialog', 'aria-label': CHESTS[c.tier].name }, el('div', { class: 'mbox' }, el('h2', {}, CHESTS[c.tier].name), chest, res, close));
+  document.body.append(modal);
+  const [r] = await Promise.all([ecoCall('/api/eco/open', 'POST', { chest: c.id }), new Promise(ok => setTimeout(ok, 1300))]);
+  if (!r) { modal.remove(); modalOpen = false; return; }
+  chest.classList.remove('shake'); chest.classList.add('opened');
+  r.result.forEach((x, i) => { const t = lootTile(x); t.style.animationDelay = `${0.25 + i * 0.45}s`; res.append(t); });
+  const top = r.result.find(x => x.rarity === 'legendary') || r.result.find(x => x.rarity === 'epic');
+  setTimeout(() => { close.classList.remove('hidden'); if (top) confetti(RARITIES[top.rarity].color); }, 400 + r.result.length * 450);
+}
+
+// ---------- Avatar ----------
+function avatarPanel() {
+  const cur = { ...(avatarOf(meId) || {}) };
+  const card = el('div', { class: 'card' }, el('h2', {}, '🎨 Ton avatar'));
+  const preview = el('div', { class: 'avprev' }, av(meId, 128));
+  const tabs = el('div', { class: 'seg wrap' }, ...SLOTS.map(([k, t]) => el('button', { class: avSlot === k ? 'on' : '', onclick: () => { avSlot = k; renderProfile(); } }, t)));
+  const OPTIONAL = new Set(['hat', 'glasses', 'face', 'frame', 'title']);
+  const opts = Object.values(ITEMS).filter(it => it.slot === avSlot && owns(meId, it.id));
+  if (avSlot === 'title') for (const id of ownedItems(meId)) if (itemById(id)?.unique) opts.push(itemById(id));
+  const missing = Object.values(ITEMS).filter(it => it.slot === avSlot && !owns(meId, it.id)).length;
+  const set = async v => { const next = { ...cur }; if (v) next[avSlot] = v; else delete next[avSlot]; if (await ecoCall('/api/eco/avatar', 'PUT', { avatar: next })) renderAll(); };
+  const grid = el('div', { class: 'avgrid' });
+  if (OPTIONAL.has(avSlot)) grid.append(el('button', { class: 'avopt' + (!cur[avSlot] ? ' on' : ''), onclick: () => set(null) }, el('div', { class: 'none' }, '∅'), el('small', {}, 'Aucun')));
+  for (const it of opts) {
+    const b = el('button', { class: 'avopt' + ((cur[avSlot] || (OPTIONAL.has(avSlot) ? null : { eyes: 'eyes_round', mouth: 'mouth_smile', bg: 'bg_plain' }[avSlot])) === it.id ? ' on' : ''), style: `--rc:${RARITIES[it.rarity].color}`, onclick: () => set(it.id) });
+    if (it.slot === 'title') b.append(el('div', { class: 'none ttl' }, '🏷️'));
+    else { const s = el('div'); s.innerHTML = avatarSVG({ ...cur, [avSlot]: it.id }, colorHex(meId), 64); b.append(s); }
+    b.append(el('small', {}, it.name)); grid.append(b);
+  }
+  card.append(el('div', { class: 'avwrap' }, preview, el('div', { style: 'flex:1;min-width:0' }, tabs, grid,
+    el('div', { class: 'hint' }, missing ? `${missing} objet${missing > 1 ? 's' : ''} « ${SLOTS.find(s => s[0] === avSlot)[1].toLowerCase()} » encore à trouver : coffres et boutique.` : 'Tu as tout dans cette catégorie !'))));
+  return card;
+}
+
+// ---------- Boutique ----------
+function shopPanel() {
+  const coins = eco.coins[meId] || 0;
+  const card = el('div', { class: 'card' }, el('div', { class: 'row between', style: 'margin-bottom:12px' }, el('h2', { style: 'margin:0' }, '🛒 Boutique'), el('span', { class: 'pill coin' }, `🪙 ${fmtN(coins)}`)));
+  const buy = async (item, name, price) => {
+    if (!confirm(`Acheter « ${name} » pour ${price} pièces ?`)) return;
+    const r = await ecoCall('/api/eco/buy', 'POST', { item }); if (r) { toast(`${name} acheté ✓`); renderAll(); }
+  };
+  const btn = (item, name, price, owned) => el('button', { class: 'sm' + (owned ? '' : ' primary'), disabled: owned || coins < price, onclick: () => buy(item, name, price) }, owned ? 'Possédé' : `${price} 🪙`);
+  card.append(el('h3', { class: 'sub3' }, 'Objets de la semaine', el('span', { class: 'muted' }, ' · nouvelle sélection lundi')));
+  card.append(el('div', { class: 'shopgrid' }, ...eco.shop.map(id => {
+    const it = itemById(id), price = itemPrice(id), s = el('div', { class: 'lprev' });
+    if (it.slot === 'title') s.append(el('div', { class: 'ttl' }, '🏷️')); else s.innerHTML = avatarSVG({ ...(avatarOf(meId) || {}), [it.slot]: id }, colorHex(meId), 72);
+    return el('div', { class: 'loot static', style: `--rc:${RARITIES[it.rarity].color}` }, s, el('div', { class: 'ln' }, it.name), rarityTag(it.rarity), btn(id, it.name, price, owns(meId, id)));
+  })));
+  card.append(el('h3', { class: 'sub3' }, 'Cartes et coffres'));
+  card.append(el('div', { class: 'shopgrid' },
+    ...Object.values(CARDS).map(c => el('div', { class: 'loot static', title: c.desc }, el('div', { class: 'lprev big' }, c.ic), el('div', { class: 'ln' }, c.name), el('small', { class: 'cd' }, c.desc), btn(c.id, `la carte ${c.name}`, c.price, false))),
+    el('div', { class: 'loot static', title: 'Trois tirages au hasard' }, el('div', { class: 'lprev big' }, CHESTS.common.ic), el('div', { class: 'ln' }, CHESTS.common.name), el('small', { class: 'cd' }, '3 tirages : objets, cartes ou pièces'), btn('chest_common', 'un coffre commun', CHESTS.common.price, false))));
+  return card;
+}
+
 // ================= Global =================
 function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classList.toggle('hidden', !msg); }
 function renderAll() {
@@ -789,6 +1092,8 @@ function renderAll() {
   $('#meName').textContent = label(meId);
   renderHead(); renderDuel(); renderHistory(); renderPlayers(); renderGamesTab();
   if (!$('#tab-stats').classList.contains('hidden')) renderStats();
+  if (!$('#tab-season').classList.contains('hidden')) renderSeason();
+  if (!$('#tab-profile').classList.contains('hidden') && !modalOpen) renderProfile();
 }
 
 // ================= Mode Noël =================

@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_GAMES, resolveGame, sanitizeConfig, parseShare, dayResult } from './public/games.js';
+import { ITEMS, SLOTS, CARDS, CHESTS, WELCOME, DAILY, itemById, applyCards, seasonStandings, rewardFor, rollChest, shopOfWeek, itemPrice,
+  addDays, weekKey, weekEnd, monthKey, monthEnd, periodRange, monthName } from './public/economy.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -35,9 +37,14 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS scores (date TEXT NOT NULL, player TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT, PRIMARY KEY (date, player));
   CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, slot INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+  -- Économie : pièces (journal de mouvements, ref unique = jamais versé deux fois), objets et cartes, coffres, cartes posées
+  CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT NOT NULL, delta INTEGER NOT NULL, reason TEXT NOT NULL, ref TEXT UNIQUE, info TEXT, created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS inventory (player TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL, PRIMARY KEY (player, item));
+  CREATE TABLE IF NOT EXISTS chests (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT NOT NULL, tier TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL, opened_at TEXT, result TEXT);
+  CREATE TABLE IF NOT EXISTS card_plays (date TEXT NOT NULL, player TEXT NOT NULL, card TEXT NOT NULL, game TEXT, target TEXT, created_at TEXT NOT NULL, PRIMARY KEY (date, player));
 `);
 // Migrations de colonnes (bases créées par une version précédente)
-for (const [col, type] of [['emoji', 'TEXT'], ['color', 'INTEGER']]) {
+for (const [col, type] of [['emoji', 'TEXT'], ['color', 'INTEGER'], ['avatar', 'TEXT']]) {
   if (!db.prepare('PRAGMA table_info(players)').all().some(c => c.name === col)) db.exec(`ALTER TABLE players ADD COLUMN ${col} ${type}`);
 }
 const q = {
@@ -51,8 +58,9 @@ const q = {
   recentPlayers: db.prepare('SELECT DISTINCT player FROM scores WHERE date >= ?'),
   getCfg: db.prepare('SELECT value FROM config WHERE key = ?'),
   setCfg: db.prepare('INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
-  players: db.prepare('SELECT id, name, slot, archived, emoji, color FROM players ORDER BY slot'),
-  player: db.prepare('SELECT id, name, slot, archived, emoji, color FROM players WHERE id = ?'),
+  players: db.prepare('SELECT id, name, slot, archived, emoji, color, avatar FROM players ORDER BY slot'),
+  player: db.prepare('SELECT id, name, slot, archived, emoji, color, avatar FROM players WHERE id = ?'),
+  setAvatar: db.prepare('UPDATE players SET avatar = ? WHERE id = ?'),
   setEmoji: db.prepare('UPDATE players SET emoji = ? WHERE id = ?'),
   setColor: db.prepare('UPDATE players SET color = ? WHERE id = ?'),
   playerByName: db.prepare('SELECT id FROM players WHERE lower(name) = lower(?)'),
@@ -64,7 +72,8 @@ const q = {
 };
 const getGamesConfig = () => { const r = q.getCfg.get('games'); return r ? JSON.parse(r.value) : null; };
 const resolvedGames = () => (getGamesConfig() || DEFAULT_GAMES).map(resolveGame).filter(Boolean);
-const listPlayers = () => q.players.all().map(p => ({ id: p.id, name: p.name, slot: p.slot, archived: !!p.archived, emoji: p.emoji || '', color: p.color ?? null }));
+const parseAvatar = s => { try { const o = JSON.parse(s || 'null'); return o && typeof o === 'object' ? o : null; } catch { return null; } };
+const listPlayers = () => q.players.all().map(p => ({ id: p.id, name: p.name, slot: p.slot, archived: !!p.archived, emoji: p.emoji || '', color: p.color ?? null, avatar: parseAvatar(p.avatar) }));
 const getPlayer = id => (typeof id === 'string' && q.player.get(id)) || null;
 
 // ---------- Migrations de la liste de jeux (une seule fois chacune) ----------
@@ -207,11 +216,12 @@ async function weeklyRecap(force = false) {
   const byDate = {};
   for (const r of q.allScores.all()) if (r.date >= start && r.date <= end) (byDate[r.date] ||= {})[r.player] = JSON.parse(r.data);
   const pts = {}, wins = {}, days = {};
-  for (const docs of Object.values(byDate)) {
-    const ids = Object.keys(docs), r = dayResult(games, ids, docs);
+  for (const [date, docs] of Object.entries(byDate)) {
+    const ids = Object.keys(docs), r = { ...dayResult(games, ids, docs), ids };
     if (!r.compared) continue;
-    for (const id of ids) { pts[id] = (pts[id] || 0) + r.points[id]; days[id] = (days[id] || 0) + 1; }
-    if (r.dayWinner && r.dayWinner !== 'tie') wins[r.dayWinner] = (wins[r.dayWinner] || 0) + 1;
+    const c = applyCards(r, eq.playsOn.all(date)); // cartes bonus comprises
+    for (const id of ids) { pts[id] = (pts[id] || 0) + c.total[id]; days[id] = (days[id] || 0) + 1; }
+    if (c.winner && c.winner !== 'tie') wins[c.winner] = (wins[c.winner] || 0) + 1;
   }
   q.setCfg.run(key, '1');
   const order = Object.keys(pts).sort((a, b) => pts[b] - pts[a]);
@@ -225,6 +235,156 @@ async function weeklyRecap(force = false) {
 }
 setInterval(() => weeklyRecap().catch(e => console.error('récap :', e.message)), 10 * 60 * 1000);
 setTimeout(() => weeklyRecap().catch(e => console.error('récap :', e.message)), 5000);
+
+// ---------- Économie : pièces, objets, coffres, cartes et saisons ----------
+const eq = {
+  grant: db.prepare('INSERT OR IGNORE INTO ledger (player, delta, reason, ref, info, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  coins: db.prepare('SELECT player, COALESCE(SUM(delta), 0) AS n FROM ledger GROUP BY player'),
+  coinsOf: db.prepare('SELECT COALESCE(SUM(delta), 0) AS n FROM ledger WHERE player = ?'),
+  awards: db.prepare("SELECT player, delta, reason, ref, info FROM ledger WHERE reason IN ('week', 'month') ORDER BY id"),
+  inv: db.prepare('SELECT player, item, qty FROM inventory'),
+  invOf: db.prepare('SELECT item, qty FROM inventory WHERE player = ?'),
+  qtyOf: db.prepare('SELECT qty FROM inventory WHERE player = ? AND item = ?'),
+  addInv: db.prepare('INSERT INTO inventory (player, item, qty) VALUES (?, ?, ?) ON CONFLICT(player, item) DO UPDATE SET qty = qty + excluded.qty'),
+  cleanInv: db.prepare('DELETE FROM inventory WHERE qty <= 0'),
+  addChest: db.prepare('INSERT INTO chests (player, tier, source, created_at) VALUES (?, ?, ?, ?)'),
+  chest: db.prepare('SELECT * FROM chests WHERE id = ?'),
+  openChest: db.prepare('UPDATE chests SET opened_at = ?, result = ? WHERE id = ? AND opened_at IS NULL'),
+  closedChests: db.prepare('SELECT id, player, tier, source FROM chests WHERE opened_at IS NULL ORDER BY id'),
+  playsOn: db.prepare('SELECT player, card, game, target FROM card_plays WHERE date = ?'),
+  playsUpTo: db.prepare('SELECT date, player, card, game, target FROM card_plays WHERE date <= ? ORDER BY date'),
+  play: db.prepare('SELECT * FROM card_plays WHERE date = ? AND player = ?'),
+  addPlay: db.prepare('INSERT INTO card_plays (date, player, card, game, target, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  delPlay: db.prepare('DELETE FROM card_plays WHERE date = ? AND player = ?'),
+};
+const nowIso = () => new Date().toISOString();
+function tx(fn) { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
+const addItem = (p, item, n = 1) => { eq.addInv.run(p, item, n); if (n < 0) eq.cleanInv.run(); };
+/** Verse une récompense une seule fois (ref unique). Renvoie true si elle vient d'être versée. À appeler dans une transaction. */
+function grant(ref, player, { coins = 0, chest, card, item } = {}, reason = 'bonus', info = null) {
+  const r = eq.grant.run(player, coins, reason, ref, info ? JSON.stringify(info) : null, nowIso());
+  if (!r.changes) return false;
+  if (chest) eq.addChest.run(player, chest, reason, nowIso());
+  if (card) addItem(player, card);
+  if (item) addItem(player, item);
+  return true;
+}
+const ecoErr = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const tomorrowLocal = () => addDays(todayLocal(), 1);
+
+function settleEconomy() {
+  const today = todayLocal();
+  let start = q.getCfg.get('eco_start')?.value;
+  if (!start) { start = today; q.setCfg.run('eco_start', start); }
+  const games = resolvedGames(), players = listPlayers(), nameOf = id => players.find(p => p.id === id)?.name || id;
+  const byDate = {};
+  for (const r of q.allScores.all()) if (r.date >= start && r.date < today) (byDate[r.date] ||= {})[r.player] = JSON.parse(r.data);
+  const dayOf = d => { const docs = byDate[d]; if (!docs) return null; const ids = Object.keys(docs); return { ...dayResult(games, ids, docs), ids }; };
+  const playsOf = d => eq.playsOn.all(d);
+  const news = [];
+  tx(() => {
+    for (const p of players) if (!p.archived) grant(`welcome:${p.id}`, p.id, WELCOME, 'welcome');
+    for (const d of Object.keys(byDate)) {
+      const r = dayOf(d), c = applyCards(r, playsOf(d));
+      for (const p of r.ids) grant(`day:${d}:${p}`, p, { coins: DAILY.played + (r.compared && c.winner === p ? DAILY.winner : 0) }, 'day', { won: c.winner === p });
+    }
+    const settle = (kind, key) => {
+      const [a, b] = periodRange(kind, key), dates = Object.keys(byDate).filter(d => d >= a && d <= b).sort();
+      for (const s of seasonStandings(dates, dayOf, playsOf)) {
+        const rw = rewardFor(kind, s); if (!rw) continue;
+        const item = rw.title ? `ti_champ_${key}` : null;
+        if (grant(`${kind}:${key}:${s.p}`, s.p, { ...rw, item }, kind, { place: s.place, pts: s.pts, chest: rw.chest || null, title: item }) && s.place <= 3) news.push({ kind, key, s, rw, item });
+      }
+    };
+    for (let wk = weekKey(start); weekEnd(wk) < today; wk = addDays(wk, 7)) settle('week', wk);
+    for (let mk = monthKey(start); monthEnd(mk) < today; mk = monthKey(addDays(monthEnd(mk), 1))) settle('month', mk);
+  });
+  broadcast();
+  if (news.length && NOTIFY_URL) {
+    const medals = ['🥇', '🥈', '🥉'];
+    const lines = news.map(({ kind, key, s, rw, item }) => `${medals[s.place - 1]} ${nameOf(s.p)} (${kind === 'week' ? `semaine du ${key.split('-').reverse().slice(0, 2).join('/')}` : monthName(key)}, ${s.pts} pts) : +${rw.coins} 🪙${rw.chest ? ` + ${CHESTS[rw.chest].name.toLowerCase()}` : ''}${item ? ` + titre « ${itemById(item).name} »` : ''}`);
+    postNotify(`🎁 Récompenses de saison\n${lines.join('\n')}${PUBLIC_URL ? `\n${PUBLIC_URL}` : ''}`, 'Récompenses de saison').catch(e => console.error('notification :', e.message));
+  }
+}
+setInterval(() => { try { settleEconomy(); } catch (e) { console.error('économie :', e.message); } }, 10 * 60 * 1000);
+setTimeout(() => { try { settleEconomy(); } catch (e) { console.error('économie :', e.message); } }, 2000);
+
+/** Partie « économie » de /api/state. viewer = joueur qui demande (voit sa propre carte posée pour demain). */
+function ecoState(viewer) {
+  const today = todayLocal(), tomorrow = addDays(today, 1);
+  const coins = Object.fromEntries(eq.coins.all().map(r => [r.player, r.n]));
+  const inventory = {}; for (const r of eq.inv.all()) (inventory[r.player] ||= {})[r.item] = r.qty;
+  const chests = {}; for (const c of eq.closedChests.all()) (chests[c.player] ||= []).push({ id: c.id, tier: c.tier, source: c.source });
+  const plays = eq.playsUpTo.all(today);
+  const pending = {}; for (const pl of eq.playsOn.all(tomorrow)) pending[pl.player] = pl.player === viewer ? pl : { hidden: true };
+  const awards = eq.awards.all().map(r => ({ player: r.player, coins: r.delta, kind: r.reason, key: r.ref.split(':')[1], ...JSON.parse(r.info || '{}') }));
+  return { coins, inventory, chests, plays, pending, awards, start: q.getCfg.get('eco_start')?.value || today, shop: shopOfWeek(weekKey(today)), tomorrow };
+}
+function ecoPlayer(id) { const p = getPlayer(id); if (!p || p.archived) throw ecoErr('Joueur inconnu'); return p; }
+const owns = (p, item) => itemById(item)?.free || (eq.qtyOf.get(p, item)?.qty || 0) > 0;
+
+function ecoBuy(pid, item) {
+  const today = todayLocal();
+  let price, give;
+  if (CARDS[item]) { price = CARDS[item].price; give = () => addItem(pid, item); }
+  else if (item === 'chest_common') { price = CHESTS.common.price; give = () => eq.addChest.run(pid, 'common', 'shop', nowIso()); }
+  else {
+    if (!shopOfWeek(weekKey(today)).includes(item)) throw ecoErr('Objet pas en vente cette semaine');
+    if (owns(pid, item)) throw ecoErr('Tu l\'as déjà');
+    price = itemPrice(item); give = () => addItem(pid, item);
+  }
+  return tx(() => {
+    if (eq.coinsOf.get(pid).n < price) throw ecoErr('Pas assez de pièces');
+    eq.grant.run(pid, -price, 'buy', `buy:${crypto.randomUUID()}`, JSON.stringify({ item }), nowIso());
+    give(); return { ok: true, price };
+  });
+}
+function ecoOpen(pid, id) {
+  const c = eq.chest.get(+id);
+  if (!c || c.player !== pid) throw ecoErr('Coffre introuvable', 404);
+  if (c.opened_at) throw ecoErr('Coffre déjà ouvert');
+  const owned = new Set(eq.invOf.all(pid).map(r => r.item));
+  const result = rollChest(c.tier, owned, n => crypto.randomInt(n));
+  return tx(() => {
+    if (!eq.openChest.run(nowIso(), JSON.stringify(result), c.id).changes) throw ecoErr('Coffre déjà ouvert');
+    result.forEach((x, i) => {
+      if (x.type === 'coins') eq.grant.run(pid, x.coins, 'chest', `chest:${c.id}:${i}`, JSON.stringify(x), nowIso());
+      else addItem(pid, x.id);
+    });
+    return { ok: true, tier: c.tier, result };
+  });
+}
+function ecoAvatar(pid, avatar) {
+  if (!avatar || typeof avatar !== 'object') throw ecoErr('Avatar invalide');
+  const clean = {};
+  for (const [slot] of SLOTS) {
+    const v = avatar[slot]; if (v == null || v === '') continue;
+    const it = itemById(v); if (!it || it.slot !== slot) throw ecoErr('Objet inconnu');
+    if (!owns(pid, v)) throw ecoErr(`Tu n'as pas « ${it.name} »`);
+    clean[slot] = v;
+  }
+  q.setAvatar.run(JSON.stringify(clean), pid); return { ok: true, avatar: clean };
+}
+function ecoPlayCard(pid, { card, game, target }) {
+  const def = CARDS[card]; if (!def) throw ecoErr('Carte inconnue');
+  const date = tomorrowLocal();
+  if (def.game && !resolvedGames().some(g => g.active && g.id === game)) throw ecoErr('Choisis un jeu');
+  if (def.target) { const t = getPlayer(target); if (!t || t.archived || t.id === pid) throw ecoErr('Choisis un adversaire'); }
+  return tx(() => {
+    if (eq.play.get(date, pid)) throw ecoErr('Une seule carte par jour : reprends d\'abord celle que tu as posée');
+    if ((eq.qtyOf.get(pid, card)?.qty || 0) < 1) throw ecoErr('Tu n\'as pas cette carte');
+    addItem(pid, card, -1);
+    eq.addPlay.run(date, pid, card, def.game ? game : null, def.target ? target : null, nowIso());
+    return { ok: true, date };
+  });
+}
+function ecoTakeBack(pid) {
+  const date = tomorrowLocal();
+  return tx(() => {
+    const pl = eq.play.get(date, pid); if (!pl) throw ecoErr('Aucune carte posée pour demain');
+    eq.delPlay.run(date, pid); addItem(pid, pl.card, 1); return { ok: true };
+  });
+}
 
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
@@ -246,7 +406,7 @@ async function readJson(req, limit) { const t = await readBody(req, limit); try 
 const VERSION = crypto.createHash('sha1').update(fs.readdirSync(PUBLIC).sort().map(f => fs.readFileSync(path.join(PUBLIC, f))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0))).digest('hex').slice(0, 10);
 const REWRITE = {
   '/index.html': s => s.replace(/(href|src)="\/(style\.css|app\.js)"/g, `$1="/$2?v=${VERSION}"`),
-  '/app.js': s => s.replace(/from '\.\/(games|xmas)\.js'/g, `from './$1.js?v=${VERSION}'`),
+  ...Object.fromEntries(['/app.js', '/economy.js', '/avatar.js', '/xmas.js'].map(f => [f, s => s.replace(/from '\.\/(\w+)\.js'/g, `from './$1.js?v=${VERSION}'`)])),
   '/sw.js': s => s.replace(/__VERSION__/g, VERSION),
 };
 const memo = new Map();
@@ -296,7 +456,20 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/state' && req.method === 'GET') {
       const scores = q.allScores.all().map(r => ({ date: r.date, player: r.player, ...JSON.parse(r.data) }));
-      return send(res, 200, { players: listPlayers(), games: getGamesConfig(), scores, today: todayLocal(), notify: !!NOTIFY_URL, accessCode: !!ACCESS_CODE });
+      return send(res, 200, { players: listPlayers(), games: getGamesConfig(), scores, today: todayLocal(), notify: !!NOTIFY_URL, accessCode: !!ACCESS_CODE,
+        eco: ecoState(String(req.headers['x-player'] || '')) });
+    }
+    // ----- Économie -----
+    if (p.startsWith('/api/eco/')) {
+      const body = await readJson(req, 2e4), pl = ecoPlayer(body.player);
+      let out;
+      if (p === '/api/eco/buy' && req.method === 'POST') out = ecoBuy(pl.id, String(body.item || ''));
+      else if (p === '/api/eco/open' && req.method === 'POST') out = ecoOpen(pl.id, body.chest);
+      else if (p === '/api/eco/avatar' && req.method === 'PUT') out = ecoAvatar(pl.id, body.avatar);
+      else if (p === '/api/eco/card' && req.method === 'POST') out = ecoPlayCard(pl.id, body);
+      else if (p === '/api/eco/card' && req.method === 'DELETE') out = ecoTakeBack(pl.id);
+      else return send(res, 404, { error: 'Route inconnue' });
+      broadcast(); return send(res, 200, out);
     }
     if (p === '/api/events' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -306,7 +479,7 @@ const server = http.createServer(async (req, res) => {
     // ----- Joueurs -----
     if (p === '/api/players' && req.method === 'POST') {
       const { name } = await readJson(req, 1e4);
-      const pl = createPlayer(name); broadcast();
+      const pl = createPlayer(name); try { settleEconomy(); } catch (e) { console.error('économie :', e.message); } broadcast();
       return send(res, 201, { ok: true, player: { ...pl, archived: !!pl.archived } });
     }
     let m;
@@ -326,7 +499,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'DELETE') {
         if (q.countScores.get(pl.id).n > 0) return send(res, 409, { error: 'Ce joueur a des scores : archive-le plutôt.' });
-        q.delPlayer.run(pl.id); broadcast(); return send(res, 200, { ok: true });
+        q.delPlayer.run(pl.id); for (const t of ['ledger', 'inventory', 'chests', 'card_plays']) db.prepare(`DELETE FROM ${t} WHERE player = ?`).run(pl.id);
+        broadcast(); return send(res, 200, { ok: true });
       }
     }
     if ((m = p.match(/^\/api\/token\/([\w-]+)$/)) && req.method === 'GET') {
@@ -368,7 +542,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/export' && req.method === 'GET') {
       const scores = q.allScores.all().map(r => ({ date: r.date, uid: r.player, ...JSON.parse(r.data), updatedAt: r.updated_at }));
-      return send(res, 200, { exportedAt: new Date().toISOString(), players: listPlayers(), games: getGamesConfig() || DEFAULT_GAMES, scores },
+      const eco = Object.fromEntries(['ledger', 'inventory', 'chests', 'card_plays'].map(t => [t, db.prepare(`SELECT * FROM ${t}`).all()]));
+      return send(res, 200, { exportedAt: new Date().toISOString(), players: listPlayers(), games: getGamesConfig() || DEFAULT_GAMES, scores, eco, ecoStart: q.getCfg.get('eco_start')?.value || null },
         { 'Content-Disposition': `attachment; filename="duel-dles-${todayLocal()}.json"` });
     }
     // Import d'une sauvegarde (démo Claude ou ici). Les joueurs inconnus sont créés ; les scores importés remplacent ceux du même jour/joueur.
@@ -391,6 +566,19 @@ const server = http.createServer(async (req, res) => {
         }
         const cfg = sanitizeConfig(data.games);
         if (cfg && cfg.length && data.replaceGames !== false) q.setCfg.run('games', JSON.stringify(cfg));
+        // économie et avatars (sauvegarde faite ici) : remplacent l'état actuel
+        if (data.eco && typeof data.eco === 'object') {
+          const COLS = { ledger: ['player', 'delta', 'reason', 'ref', 'info', 'created_at'], inventory: ['player', 'item', 'qty'],
+            chests: ['id', 'player', 'tier', 'source', 'created_at', 'opened_at', 'result'], card_plays: ['date', 'player', 'card', 'game', 'target', 'created_at'] };
+          for (const [t, cols] of Object.entries(COLS)) {
+            if (!Array.isArray(data.eco[t])) continue;
+            db.exec(`DELETE FROM ${t}`);
+            const ins = db.prepare(`INSERT OR IGNORE INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+            for (const row of data.eco[t]) if (row && typeof row === 'object') ins.run(...cols.map(c => row[c] ?? null));
+          }
+          if (DATE_RE.test(data.ecoStart || '')) q.setCfg.run('eco_start', data.ecoStart);
+        }
+        for (const pl of Array.isArray(data.players) ? data.players : []) if (pl?.avatar && getPlayer(pl.id)) q.setAvatar.run(JSON.stringify(pl.avatar), pl.id);
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
       broadcast();
