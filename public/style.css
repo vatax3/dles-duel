@@ -153,6 +153,12 @@
   .podium .s3{min-height:100px}
   .podium .empty{background:none}
   td small.rk{display:block;font-size:10px;color:var(--muted);font-family:var(--mono)}
+  td.carded{box-shadow:inset 0 0 0 2px #8b7cf6}
+  td small.cbadge{display:block;font-size:10.5px;font-family:var(--mono);color:#c4b5fd;font-weight:700;white-space:nowrap}
+  td small.cbadge.neg{color:#f87171}
+  td small.cbadge.off{opacity:.55;font-weight:400}
+  td.win small.cbadge{color:#2e1065}
+  td.win small.cbadge.neg{color:#7f1d1d}
   td.win small.rk{color:#0b0d10}
   /* --- stats --- */
   .h2h td.lead{color:var(--accent);font-weight:700}

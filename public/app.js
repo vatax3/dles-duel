@@ -417,15 +417,29 @@ function renderDuel() {
   box.append(...cardsOfDay(selDate, r));
   const t = el('table');
   t.append(el('tr', {}, el('th', {}, 'Jeu'), ...order.map(p => el('th', {}, label(p)))));
+  // cartes visant un jeu précis → badge dans la case concernée
+  const cardCell = {};
+  const putCard = (g, p, d, delta) => ((cardCell[g] ||= {})[p] ||= []).push({ d, delta });
+  for (const d of r.cards || []) if (d.game) {
+    putCard(d.game, d.player, d, d.deltas?.[d.player] || 0);
+    if (d.target) putCard(d.game, d.target, d, d.deltas?.[d.target] || 0);
+  }
+  const cardBadges = list => list.map(({ d, delta }) => {
+    const c = CARDS[d.card] || { ic: '🃏', name: 'Carte' };
+    const tip = `${c.name} (${nameOf(d.player)}${d.target ? ` contre ${nameOf(d.target)}` : ''}) : ${delta ? signed(delta) : (d.note || 'sans effet')}`;
+    return el('small', { class: 'cbadge' + (!delta ? ' off' : delta < 0 ? ' neg' : ''), title: tip }, delta ? `${c.ic} ${signed(delta)}` : c.ic);
+  });
   for (const g of GAMES.filter(g => g.active || r.ids.some(p => r.docs[p]?.[g.id] != null))) {
     const w = r.perGame[g.id], rk = r.ranks[g.id];
     t.append(el('tr', {}, el('td', { title: [g.desc, g.timer && `⏱ ${g.timer}`].filter(Boolean).join('\n') || null }, `${g.ic} ${g.name}`), ...order.map(p => {
       const v = r.docs[p]?.[g.id];
-      return el('td', { class: ['v', isWin(w, p) ? 'win' : '', v === 'X' ? 'x' : ''].join(' ') }, fmtV(v),
-        rk && rk[p] ? el('small', { class: 'rk', title: `${rk[p]}e place` }, `+${RANK_POINTS[rk[p] - 1] ?? 1}`) : null);
+      const cc = cardCell[g.id]?.[p];
+      return el('td', { class: ['v', isWin(w, p) ? 'win' : '', v === 'X' ? 'x' : '', cc ? 'carded' : ''].join(' ') }, fmtV(v),
+        rk && rk[p] ? el('small', { class: 'rk', title: `${rk[p]}e place` }, `+${RANK_POINTS[rk[p] - 1] ?? 1}`) : null,
+        ...(cc ? cardBadges(cc) : []));
     })));
   }
-  if (r.compared && order.some(p => r.bonus[p])) t.append(el('tr', {}, el('td', {}, '🃏 Cartes'), ...order.map(p => el('td', { class: 'v' }, r.bonus[p] ? (r.bonus[p] > 0 ? `+${r.bonus[p]}` : r.bonus[p]) : '·'))));
+  if (r.compared && order.some(p => r.bonus[p])) t.append(el('tr', {}, el('td', {}, '🃏 Cartes'), ...order.map(p => el('td', { class: 'v', title: (r.cards || []).filter(d => d.player === p || d.target === p).map(playText).join('\n') || null }, r.bonus[p] ? (r.bonus[p] > 0 ? `+${r.bonus[p]}` : r.bonus[p]) : '·'))));
   t.append(el('tr', {}, el('td', {}, el('b', {}, 'Total')), ...order.map(p => el('td', { class: 'v' }, el('b', {}, r.compared ? r.points[p] : '–')))));
   box.append(el('div', { class: 'scroll' }, t));
   // confettis : une fois par jour et par appareil, quand tous les habitués ont posté
