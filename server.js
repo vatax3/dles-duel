@@ -42,6 +42,9 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS inventory (player TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL, PRIMARY KEY (player, item));
   CREATE TABLE IF NOT EXISTS chests (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT NOT NULL, tier TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL, opened_at TEXT, result TEXT);
   CREATE TABLE IF NOT EXISTS card_plays (date TEXT NOT NULL, player TEXT NOT NULL, card TEXT NOT NULL, game TEXT, target TEXT, created_at TEXT NOT NULL, PRIMARY KEY (date, player));
+  -- Discussion : player NULL = message automatique ; ref unique = message auto jamais posté deux fois
+  CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'msg', ref TEXT UNIQUE, created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS chat_react (msg INTEGER NOT NULL, player TEXT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (msg, player, emoji));
 `);
 // Migrations de colonnes (bases créées par une version précédente)
 for (const [col, type] of [['emoji', 'TEXT'], ['color', 'INTEGER'], ['avatar', 'TEXT']]) {
@@ -129,6 +132,7 @@ function writeScore(date, player, values) {
   else q.upsert.run(date, player, JSON.stringify(clean), new Date().toISOString(), null);
   broadcast();
   scheduleNotify(date, player);
+  scheduleScoresBot(date, player);
   return clean;
 }
 
@@ -160,6 +164,8 @@ function tooMany(ip) { const now = Date.now(), a = (attempts.get(ip) || []).filt
 const clients = new Set();
 let bTimer = null;
 function broadcast() { clearTimeout(bTimer); bTimer = setTimeout(() => { for (const res of clients) res.write('data: change\n\n'); }, 150); }
+let cTimer = null;
+function broadcastChat() { clearTimeout(cTimer); cTimer = setTimeout(() => { for (const res of clients) res.write('data: chat\n\n'); }, 80); }
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 25000);
 
 // ---------- Notifications (ntfy / Discord / Slack) ----------
@@ -281,12 +287,13 @@ function settleEconomy() {
   for (const r of q.allScores.all()) if (r.date >= start && r.date < today) (byDate[r.date] ||= {})[r.player] = JSON.parse(r.data);
   const dayOf = d => { const docs = byDate[d]; if (!docs) return null; const ids = Object.keys(docs); return { ...dayResult(games, ids, docs), ids }; };
   const playsOf = d => eq.playsOn.all(d);
-  const news = [];
+  const news = [], dayNews = [];
   tx(() => {
     for (const p of players) if (!p.archived) grant(`welcome:${p.id}`, p.id, WELCOME, 'welcome');
     for (const d of Object.keys(byDate)) {
       const r = dayOf(d), c = applyCards(r, playsOf(d));
       for (const p of r.ids) grant(`day:${d}:${p}`, p, { coins: DAILY.played + (r.compared && c.winner === p ? DAILY.winner : 0) }, 'day', { won: c.winner === p });
+      if (r.compared && r.ids.length >= 2 && c.winner) dayNews.push({ d, winner: c.winner, total: c.total });
     }
     const settle = (kind, key) => {
       const [a, b] = periodRange(kind, key), dates = Object.keys(byDate).filter(d => d >= a && d <= b).sort();
@@ -300,6 +307,24 @@ function settleEconomy() {
     for (let mk = monthKey(start); monthEnd(mk) < today; mk = monthKey(addDays(monthEnd(mk), 1))) settle('month', mk);
   });
   broadcast();
+  // messages auto dans la discussion (ref unique : jamais en double, même après redémarrage)
+  const frDay = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }); };
+  const chatFrom = q.getCfg.get('chat_start')?.value || today;
+  if (!q.getCfg.get('chat_start')) q.setCfg.run('chat_start', today);
+  for (const { d, winner, total } of dayNews) {
+    if (d < addDays(chatFrom, -1)) continue; // pas d'historique rétroactif à la première mise en route
+    const txt = winner === 'tie'
+      ? `🤝 Égalité en tête le ${frDay(d)} (${Object.entries(total).filter(([, n]) => n === Math.max(...Object.values(total))).map(([p]) => nameOf(p)).join(', ')})`
+      : `🏆 ${nameOf(winner)} gagne la journée du ${frDay(d)} (${total[winner]} pts)`;
+    botSay(`win:${d}`, txt);
+  }
+  const byPeriod = {};
+  for (const n of news) (byPeriod[`${n.kind}:${n.key}`] ||= []).push(n);
+  for (const [ref, list] of Object.entries(byPeriod)) {
+    const { kind, key } = list[0], medals = ['🥇', '🥈', '🥉'];
+    const label = kind === 'week' ? `Semaine du ${frDay(key).replace(/^\S+ /, '')}` : cap1(monthName(key));
+    botSay(`season:${ref}`, `🎉 ${label} terminée : ${list.sort((a, b) => a.s.place - b.s.place).map(n => `${medals[n.s.place - 1]} ${nameOf(n.s.p)} (${n.s.pts} pts)`).join(' · ')}`);
+  }
   if (news.length && NOTIFY_URL) {
     const medals = ['🥇', '🥈', '🥉'];
     const lines = news.map(({ kind, key, s, rw, item }) => `${medals[s.place - 1]} ${nameOf(s.p)} (${kind === 'week' ? `semaine du ${key.split('-').reverse().slice(0, 2).join('/')}` : monthName(key)}, ${s.pts} pts) : +${rw.coins} 🪙${rw.chest ? ` + ${CHESTS[rw.chest].name.toLowerCase()}` : ''}${item ? ` + titre « ${itemById(item).name} »` : ''}`);
@@ -386,6 +411,71 @@ function ecoTakeBack(pid) {
   });
 }
 
+// ---------- Discussion ----------
+const cq = {
+  add: db.prepare('INSERT OR IGNORE INTO chat (player, text, kind, ref, created_at) VALUES (?, ?, ?, ?, ?)'),
+  latest: db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT ?'),
+  before: db.prepare('SELECT * FROM chat WHERE id < ? ORDER BY id DESC LIMIT ?'),
+  one: db.prepare('SELECT * FROM chat WHERE id = ?'),
+  del: db.prepare('DELETE FROM chat WHERE id = ?'),
+  delReacts: db.prepare('DELETE FROM chat_react WHERE msg = ?'),
+  reactsFor: db.prepare('SELECT msg, player, emoji FROM chat_react WHERE msg >= ? AND msg <= ?'),
+  hasReact: db.prepare('SELECT 1 FROM chat_react WHERE msg = ? AND player = ? AND emoji = ?'),
+  addReact: db.prepare('INSERT OR IGNORE INTO chat_react (msg, player, emoji) VALUES (?, ?, ?)'),
+  rmReact: db.prepare('DELETE FROM chat_react WHERE msg = ? AND player = ? AND emoji = ?'),
+};
+const REACTIONS = ['😂', '🔥', '👏', '😭', '💀', '👀'];
+const CHAT_MAX = 500, CHAT_PAGE = 60, BOT_SCORES_DELAY = Number(process.env.BOT_SCORES_DELAY_MS || 60000);
+const cap1 = s => s.charAt(0).toUpperCase() + s.slice(1);
+function botSay(ref, text) { if (cq.add.run(null, text, 'bot', ref, nowIso()).changes) broadcastChat(); }
+const lastSent = new Map();
+function chatPage(before) {
+  const rows = before ? cq.before.all(before, CHAT_PAGE) : cq.latest.all(CHAT_PAGE);
+  rows.reverse();
+  const reacts = {};
+  if (rows.length) for (const r of cq.reactsFor.all(rows[0].id, rows.at(-1).id)) ((reacts[r.msg] ||= {})[r.emoji] ||= []).push(r.player);
+  return { messages: rows.map(r => ({ id: r.id, player: r.player, text: r.text, kind: r.kind, at: r.created_at, reactions: reacts[r.id] || {} })), more: rows.length === CHAT_PAGE };
+}
+function chatPost(pid, text) {
+  text = String(text || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text) throw ecoErr('Message vide');
+  if ([...text].length > CHAT_MAX) throw ecoErr(`Message trop long (${CHAT_MAX} caractères max)`);
+  const now = Date.now();
+  if (now - (lastSent.get(pid) || 0) < 2000) throw ecoErr('Doucement… un message toutes les 2 secondes', 429);
+  lastSent.set(pid, now);
+  const id = Number(cq.add.run(pid, text, 'msg', null, nowIso()).lastInsertRowid);
+  broadcastChat(); return { ok: true, id };
+}
+function chatReact(pid, id, emoji) {
+  if (!REACTIONS.includes(emoji)) throw ecoErr('Réaction inconnue');
+  if (!cq.one.get(Number(id))) throw ecoErr('Message introuvable', 404);
+  if (cq.hasReact.get(Number(id), pid, emoji)) cq.rmReact.run(Number(id), pid, emoji); else cq.addReact.run(Number(id), pid, emoji);
+  broadcastChat(); return { ok: true };
+}
+function chatDelete(pid, id) {
+  const m = cq.one.get(Number(id));
+  if (!m) throw ecoErr('Message introuvable', 404);
+  if (m.player !== pid) throw ecoErr('Tu ne peux supprimer que tes messages', 403);
+  tx(() => { cq.delReacts.run(m.id); cq.del.run(m.id); });
+  broadcastChat(); return { ok: true };
+}
+// « X a posé ses scores » : une fois par joueur et par jour, un peu après la dernière saisie
+const scoreBotTimers = new Map();
+function scheduleScoresBot(date, player) {
+  if (date !== todayLocal()) return;
+  const key = `${date}|${player}`;
+  clearTimeout(scoreBotTimers.get(key));
+  scoreBotTimers.set(key, setTimeout(() => {
+    scoreBotTimers.delete(key);
+    try {
+      const row = q.getScore.get(date, player), p = getPlayer(player);
+      if (!row || !p) return;
+      const n = Object.keys(JSON.parse(row.data)).length;
+      botSay(`scores:${date}:${player}`, `📝 ${p.name} a posé ses scores (${n} jeu${n > 1 ? 'x' : ''})`);
+    } catch (e) { console.error('discussion :', e.message); }
+  }, BOT_SCORES_DELAY));
+}
+
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
@@ -459,6 +549,20 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { players: listPlayers(), games: getGamesConfig(), scores, today: todayLocal(), notify: !!NOTIFY_URL, accessCode: !!ACCESS_CODE,
         eco: ecoState(String(req.headers['x-player'] || '')) });
     }
+    // ----- Discussion -----
+    if (p === '/api/chat' && req.method === 'GET') {
+      const before = Number(url.searchParams.get('before')) || 0;
+      return send(res, 200, chatPage(before));
+    }
+    if (p.startsWith('/api/chat')) {
+      const body = await readJson(req, 2e4), pl = ecoPlayer(body.player);
+      let out, m;
+      if (p === '/api/chat' && req.method === 'POST') out = chatPost(pl.id, body.text);
+      else if (p === '/api/chat/react' && req.method === 'POST') out = chatReact(pl.id, body.id, String(body.emoji || ''));
+      else if ((m = p.match(/^\/api\/chat\/(\d+)$/)) && req.method === 'DELETE') out = chatDelete(pl.id, m[1]);
+      else return send(res, 404, { error: 'Route inconnue' });
+      return send(res, 200, out);
+    }
     // ----- Économie -----
     if (p.startsWith('/api/eco/')) {
       const body = await readJson(req, 2e4), pl = ecoPlayer(body.player);
@@ -499,7 +603,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'DELETE') {
         if (q.countScores.get(pl.id).n > 0) return send(res, 409, { error: 'Ce joueur a des scores : archive-le plutôt.' });
-        q.delPlayer.run(pl.id); for (const t of ['ledger', 'inventory', 'chests', 'card_plays']) db.prepare(`DELETE FROM ${t} WHERE player = ?`).run(pl.id);
+        q.delPlayer.run(pl.id); for (const t of ['ledger', 'inventory', 'chests', 'card_plays', 'chat_react']) db.prepare(`DELETE FROM ${t} WHERE player = ?`).run(pl.id);
+        db.prepare('DELETE FROM chat_react WHERE msg IN (SELECT id FROM chat WHERE player = ?)').run(pl.id); db.prepare('DELETE FROM chat WHERE player = ?').run(pl.id); broadcastChat();
         broadcast(); return send(res, 200, { ok: true });
       }
     }
@@ -542,7 +647,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/export' && req.method === 'GET') {
       const scores = q.allScores.all().map(r => ({ date: r.date, uid: r.player, ...JSON.parse(r.data), updatedAt: r.updated_at }));
-      const eco = Object.fromEntries(['ledger', 'inventory', 'chests', 'card_plays'].map(t => [t, db.prepare(`SELECT * FROM ${t}`).all()]));
+      const eco = Object.fromEntries(['ledger', 'inventory', 'chests', 'card_plays', 'chat', 'chat_react'].map(t => [t, db.prepare(`SELECT * FROM ${t}`).all()]));
       return send(res, 200, { exportedAt: new Date().toISOString(), players: listPlayers(), games: getGamesConfig() || DEFAULT_GAMES, scores, eco, ecoStart: q.getCfg.get('eco_start')?.value || null },
         { 'Content-Disposition': `attachment; filename="duel-dles-${todayLocal()}.json"` });
     }
@@ -569,7 +674,8 @@ const server = http.createServer(async (req, res) => {
         // économie et avatars (sauvegarde faite ici) : remplacent l'état actuel
         if (data.eco && typeof data.eco === 'object') {
           const COLS = { ledger: ['player', 'delta', 'reason', 'ref', 'info', 'created_at'], inventory: ['player', 'item', 'qty'],
-            chests: ['id', 'player', 'tier', 'source', 'created_at', 'opened_at', 'result'], card_plays: ['date', 'player', 'card', 'game', 'target', 'created_at'] };
+            chests: ['id', 'player', 'tier', 'source', 'created_at', 'opened_at', 'result'], card_plays: ['date', 'player', 'card', 'game', 'target', 'created_at'],
+            chat: ['id', 'player', 'text', 'kind', 'ref', 'created_at'], chat_react: ['msg', 'player', 'emoji'] };
           for (const [t, cols] of Object.entries(COLS)) {
             if (!Array.isArray(data.eco[t])) continue;
             db.exec(`DELETE FROM ${t}`);

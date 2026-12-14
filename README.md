@@ -13,6 +13,7 @@ Petite app auto-hébergée pour comparer chaque jour vos scores de jeux quotidie
 - **Saisie express** : bouton « Coller », enregistrement automatique, jeux pas encore joués en haut avec un bouton « Jouer ».
 - Stats (7 j / 30 j / tout) : classement aux points, points cumulés, face-à-face, stats par jeu, palmarès hebdo et mensuel, badges.
 - **Saisons semaine et mois** avec récompenses, **profil** (stats perso, forces et faiblesses, rival), **avatar** à personnaliser, **pièces, coffres, boutique et cartes bonus**.
+- **Discussion** entre joueurs (bulle 💬) : réactions emoji, compteur de non-lus, messages automatiques (scores posés, vainqueur du jour, fins de saison).
 - **Récap hebdo** chaque lundi matin sur la notification (heure réglable avec `RECAP_HOUR`).
 - Historique, export CSV/JSON, emoji et couleur par joueur.
 - **Zéro dépendance** : Node ≥ 22.13 (SQLite intégré à Node), une seule image, un seul volume.

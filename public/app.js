@@ -129,7 +129,7 @@ function connectEvents() {
   let t;
   es.onopen = () => { $('#live').classList.add('on'); $('#liveTxt').textContent = 'en direct'; };
   es.onerror = () => { $('#live').classList.remove('on'); $('#liveTxt').textContent = 'reconnexion…'; };
-  es.onmessage = () => { clearTimeout(t); t = setTimeout(refresh, 200); };
+  es.onmessage = e => { if (e.data === 'chat') return loadChat(); clearTimeout(t); t = setTimeout(refresh, 200); };
 }
 const editing = () => document.activeElement && $('#entry').contains(document.activeElement);
 async function refresh() {
@@ -155,7 +155,7 @@ async function enterApp() {
   $('#apiUrl').textContent = location.origin + '/api/text';
   api(`/api/token/${meId}`).then(d => { $('#apiToken').textContent = 'Bearer ' + d.token; }).catch(() => { });
   buildForPicker(); buildForm(); $('#date').value = selDate; route(); renderAll();
-  connectEvents();
+  connectEvents(); $('#chatFab').classList.remove('hidden'); loadChat();
   await handleShareTarget();
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && meId && !$('#appView').classList.contains('hidden')) refresh(); });
@@ -437,7 +437,7 @@ function renderDuel() {
   };
   for (const g of GAMES.filter(g => g.active || r.ids.some(p => r.docs[p]?.[g.id] != null))) {
     const w = r.perGame[g.id], rk = r.ranks[g.id];
-    t.append(el('tr', {}, el('td', { title: [g.desc, g.timer && `⏱ ${g.timer}`].filter(Boolean).join('\n') || null }, `${g.ic} ${g.name}`), ...order.map(p => {
+    t.append(el('tr', {}, el('td', { title: [g.desc, g.timer && `⏱ ${g.timer}`].filter(Boolean).join('\n') || null }, g.url ? el('a', { class: 'glink', href: g.url, target: '_blank', rel: 'noopener' }, `${g.ic} ${g.name}`) : `${g.ic} ${g.name}`), ...order.map(p => {
       const v = r.docs[p]?.[g.id];
       const cc = cardCell[g.id]?.[p], extra = cc ? cc.reduce((s, x) => s + x.delta, 0) : 0;
       const base = rk && rk[p] ? (RANK_POINTS[rk[p] - 1] ?? 1) : null;
@@ -1223,3 +1223,110 @@ if (isXmasSeason()) {
 }
 
 boot();
+
+
+// ================= Discussion =================
+const REACTIONS = ['😂', '🔥', '👏', '😭', '💀', '👀'];
+let chat = [], chatMore = false, chatOpen = false, chatLoading = false;
+const chatSeen = () => Number(store.get('dd_chat_seen') || 0);
+async function loadChat() {
+  try {
+    const d = await api('/api/chat');
+    // on garde l'historique déjà chargé plus ancien que la page reçue
+    const first = d.messages[0]?.id ?? Infinity;
+    chat = [...chat.filter(m => m.id < first), ...d.messages];
+    if (!chat.length || chat.length === d.messages.length) chatMore = d.more;
+    renderChat();
+  } catch (e) { if (!(e instanceof Locked)) console.warn('discussion :', e.message); }
+}
+async function loadOlder() {
+  if (!chatMore || chatLoading || !chat.length) return;
+  chatLoading = true;
+  const list = $('#chatList'), h = list.scrollHeight;
+  try {
+    const d = await api(`/api/chat?before=${chat[0].id}`);
+    chat = [...d.messages, ...chat]; chatMore = d.more;
+    renderChat(); list.scrollTop = list.scrollHeight - h;
+  } catch (e) { toast(e.message, true); } finally { chatLoading = false; }
+}
+function chatBadge() {
+  const seen = chatSeen(), n = chatOpen ? 0 : chat.filter(m => m.id > seen && m.player !== meId).length;
+  const b = $('#chatBadge'); b.textContent = n > 9 ? '9+' : n; b.classList.toggle('hidden', !n);
+  $('#chatFab').classList.toggle('unread', !!n);
+}
+const linkify = text => text.split(/(https?:\/\/[^\s<]+)/g).map((part, i) => i % 2 ? el('a', { href: part, target: '_blank', rel: 'noopener' }, part) : part);
+const hhmm = iso => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const dayLabel = iso => {
+  const d = new Date(iso), t = new Date(), y = new Date(Date.now() - 864e5), same = (a, b) => a.toDateString() === b.toDateString();
+  return same(d, t) ? "Aujourd'hui" : same(d, y) ? 'Hier' : d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+};
+function renderChat() {
+  chatBadge();
+  if (!chatOpen) return;
+  const list = $('#chatList'), atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60 || !list.childElementCount;
+  list.innerHTML = '';
+  if (chatMore) list.append(el('button', { class: 'ghost chatmore', onclick: loadOlder }, 'Messages plus anciens'));
+  if (!chat.length) list.append(el('div', { class: 'hint chatempty' }, 'Aucun message pour l’instant. Lance le chambrage 😏'));
+  let lastDay = '', lastWho = null, lastAt = 0;
+  for (const m of chat) {
+    const day = new Date(m.at).toDateString();
+    if (day !== lastDay) { list.append(el('div', { class: 'chatday' }, dayLabel(m.at))); lastDay = day; lastWho = null; }
+    const reacts = Object.entries(m.reactions || {}).filter(([, ps]) => ps.length);
+    const chips = reacts.length ? el('div', { class: 'reacts' }, reacts.map(([e, ps]) =>
+      el('button', { class: 'rchip' + (ps.includes(meId) ? ' on' : ''), title: ps.map(nameOf).join(', '), onclick: () => react(m.id, e) }, `${e} ${ps.length}`))) : null;
+    if (m.kind === 'bot' || !m.player) {
+      list.append(el('div', { class: 'cmsg bot', 'data-id': m.id }, el('span', {}, m.text), el('time', {}, hhmm(m.at)), reactBar(m), chips));
+      lastWho = null; continue;
+    }
+    const mine = m.player === meId, t = new Date(m.at).getTime(), grouped = lastWho === m.player && t - lastAt < 5 * 60e3;
+    lastWho = m.player; lastAt = t;
+    list.append(el('div', { class: 'cmsg' + (mine ? ' mine' : '') + (grouped ? ' grouped' : ''), 'data-id': m.id },
+      grouped ? el('span', { class: 'cav' }) : el('span', { class: 'cav' }, av(m.player, 30)),
+      el('div', { class: 'cbody' },
+        grouped ? null : el('div', { class: 'cmeta' }, el('b', { style: `color:${colorHex(m.player)}` }, playerById(m.player) ? nameOf(m.player) : 'Ancien joueur'), ' ', el('time', {}, hhmm(m.at))),
+        el('div', { class: 'cbubble', title: grouped ? hhmm(m.at) : null }, linkify(m.text)),
+        chips),
+      el('div', { class: 'cactions' }, reactBar(m), mine ? el('button', { class: 'cdel', title: 'Supprimer', onclick: () => delMsg(m.id) }, '🗑') : null)));
+  }
+  if (atBottom) list.scrollTop = list.scrollHeight;
+  markSeen();
+}
+const reactBar = m => el('span', { class: 'rbar' }, REACTIONS.map(e => el('button', { title: `Réagir ${e}`, onclick: () => react(m.id, e) }, e)));
+function markSeen() { if (chatOpen && chat.length) { store.set('dd_chat_seen', String(Math.max(chatSeen(), chat.at(-1).id))); chatBadge(); } }
+async function react(id, emoji) {
+  const m = chat.find(x => x.id === id);
+  if (m) { const ps = (m.reactions[emoji] ||= []); const i = ps.indexOf(meId); i >= 0 ? ps.splice(i, 1) : ps.push(meId); renderChat(); }
+  try { await api('/api/chat/react', { method: 'POST', body: JSON.stringify({ player: meId, id, emoji }) }); } catch (e) { toast(e.message, true); loadChat(); }
+}
+async function delMsg(id) {
+  if (!confirm('Supprimer ce message ?')) return;
+  try { await api(`/api/chat/${id}`, { method: 'DELETE', body: JSON.stringify({ player: meId }) }); chat = chat.filter(m => m.id !== id); renderChat(); } catch (e) { toast(e.message, true); }
+}
+async function sendChat() {
+  const inp = $('#chatInput'), text = inp.value.trim();
+  if (!text) return;
+  $('#chatSend').disabled = true;
+  try {
+    await api('/api/chat', { method: 'POST', body: JSON.stringify({ player: meId, text }) });
+    inp.value = ''; autoGrow(); await loadChat(); const l = $('#chatList'); l.scrollTop = l.scrollHeight;
+  } catch (e) { toast(e.message, true); } finally { $('#chatSend').disabled = false; inp.focus(); }
+}
+function autoGrow() { const t = $('#chatInput'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 120) + 'px'; }
+function setChat(open) {
+  chatOpen = open;
+  $('#chatPanel').classList.toggle('hidden', !open);
+  document.body.classList.toggle('chat-open', open);
+  if (open) { renderChat(); const l = $('#chatList'); l.scrollTop = l.scrollHeight; if (matchMedia('(min-width:641px)').matches) $('#chatInput').focus(); }
+  else chatBadge();
+}
+$('#chatFab').addEventListener('click', () => setChat(!chatOpen));
+$('#chatClose').addEventListener('click', () => setChat(false));
+$('#chatForm').addEventListener('submit', e => { e.preventDefault(); sendChat(); });
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
+$('#chatInput').addEventListener('input', autoGrow);
+$('#chatList').addEventListener('scroll', e => { if (e.target.scrollTop < 40) loadOlder(); });
+$('#chatList').addEventListener('click', e => { // mobile : un appui sur la bulle montre la barre de réactions
+  const msg = e.target.closest('.cmsg'); if (!msg || e.target.closest('button,a')) return;
+  const was = msg.classList.contains('show'); $('#chatList').querySelectorAll('.cmsg.show').forEach(x => x.classList.remove('show')); msg.classList.toggle('show', !was);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && chatOpen) setChat(false); });

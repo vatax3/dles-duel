@@ -226,6 +226,15 @@
   </section>
 </div>
 
+<button id="chatFab" class="chatfab hidden" title="Discussion" aria-label="Ouvrir la discussion">💬<i id="chatBadge" class="hidden">0</i></button>
+<aside id="chatPanel" class="chatpanel hidden" aria-label="Discussion">
+  <div class="chathead"><b>💬 Discussion</b><button id="chatClose" class="ghost" aria-label="Fermer">✕</button></div>
+  <div id="chatList" class="chatlist"></div>
+  <form id="chatForm" class="chatform">
+    <textarea id="chatInput" rows="1" maxlength="500" placeholder="Écris un message… (Entrée pour envoyer)"></textarea>
+    <button class="primary" id="chatSend" type="submit" aria-label="Envoyer">➤</button>
+  </form>
+</aside>
 <div id="toast" class="toast hidden"></div>
 <canvas id="confetti" aria-hidden="true"></canvas>
 <script type="module" src="/app.js"></script>
